@@ -1,0 +1,81 @@
+//! Programa de línea de comandos de Resona.
+//!
+//! Uso:
+//!   resona <archivo.res>            revisa el archivo
+//!   resona <archivo.res> --tokens   muestra la tabla de tokens y la de símbolos
+//!
+//! Solo este archivo imprime en pantalla; las fases devuelven resultados.
+
+use std::{env, fs, process};
+
+use resona::error::CompileError;
+use resona::lexer::Lexer;
+
+/// Imprime todos los errores con su línea de código y termina con código 1.
+/// El tipo de retorno `!` significa que esta función nunca regresa.
+fn fail(errors: &[CompileError], src: &str, path: &str) -> ! {
+    for e in errors {
+        eprintln!("{}\n", e.render(src, path));
+    }
+    eprintln!("{} error(es) encontrados", errors.len());
+    process::exit(1);
+}
+
+fn uso(programa: &str) -> ! {
+    eprintln!("uso: {programa} <archivo> [--tokens]");
+    process::exit(2);
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 2 {
+        uso(&args[0]);
+    }
+    let path = &args[1];
+    let mode = args.get(2).map(String::as_str);
+    if mode.is_some() && mode != Some("--tokens") {
+        uso(&args[0]);
+    }
+
+    let texto = fs::read_to_string(path).unwrap_or_else(|e| {
+        eprintln!("no se pudo leer {path}: {e}");
+        process::exit(2)
+    });
+    // Algunos editores de Windows guardan una marca invisible (BOM) al inicio.
+    let src = texto.strip_prefix('\u{feff}').unwrap_or(&texto);
+
+    // Fase 1: análisis léxico
+    let mut lexer = Lexer::new(src);
+    let tokens = lexer.tokenize().unwrap_or_else(|e| fail(&e, src, path));
+
+    if mode == Some("--tokens") {
+        println!("TABLA DE TOKENS");
+        println!("{:<9} {:<14} {:<16} ATRIBUTO", "LIN:COL", "LEXEMA", "TOKEN");
+        for t in &tokens {
+            let lugar = format!("{}:{}", t.pos.line, t.pos.col);
+            println!(
+                "{:<9} {:<14} {:<16} {}",
+                lugar,
+                t.lexema,
+                t.kind.nombre(),
+                t.kind.atributo()
+            );
+        }
+
+        println!();
+        println!("TABLA DE SÍMBOLOS");
+        println!("{:<4} {:<14} {:<9} USOS", "#", "NOMBRE", "LIN:COL");
+        // `enumerate` entrega cada elemento junto con su número (desde 0).
+        for (n, s) in lexer.simbolos.lista().iter().enumerate() {
+            let lugar = format!("{}:{}", s.pos.line, s.pos.col);
+            println!("{:<4} {:<14} {:<9} {}", n + 1, s.nombre, lugar, s.usos);
+        }
+        return;
+    }
+
+    println!(
+        "Análisis léxico correcto: {} tokens y {} identificadores distintos.",
+        tokens.len() - 1, // sin contar EOF
+        lexer.simbolos.lista().len()
+    );
+}

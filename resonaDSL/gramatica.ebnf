@@ -1,0 +1,39 @@
+(* Gramática de Resona: fuente de verdad del lenguaje.
+
+   Fase 1 (léxica): definida abajo, tomada de la especificación léxica.
+   Fase 2 (sintáctica): pendiente; aquí irán las reglas de sistema, masa,
+   resorte, amortiguador, si/alerta y simular. *)
+
+(* ---------- léxico ---------- *)
+
+(* macros *)
+digito     = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+letra      = "A".."Z" | "a".."z" | "_" ;
+blanco     = " " | "\t" | "\r" | "\n" ;
+exp        = ( "e" | "E" ) [ "+" | "-" ] digito { digito } ;
+escape     = "\" ( "n" | "t" | '"' | "\" ) ;
+
+(* tokens *)
+ID         = letra { letra | digito } ;
+ENTERO     = digito { digito } ;
+REAL       = digito { digito } "." digito { digito } [ exp ]
+           | digito { digito } exp ;
+CADENA     = '"' { car_cad | escape } '"' ;   (* car_cad: todo menos '"', "\" y salto de línea *)
+
+UNIDAD     = "kg" | "g" | "m" | "cm" | "mm" | "s" | "ms" | "N" | "kN" | "Hz" ;
+RESERVADA  = "sistema" | "masa" | "resorte" | "amortiguador" | "entre" | "y"
+           | "suelo" | "si" | "alerta" | "simular" | "paso" ;
+
+OP_ARIT    = "+" | "-" | "*" | "/" | "^" ;
+OP_REL     = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+OP_LOG     = "&&" | "||" | "!" ;
+OP_ASIG    = "=" ;
+DELIMITADOR = "{" | "}" | "(" | ")" | ";" | "." ;
+
+(* se descartan *)
+ESPACIO    = blanco { blanco } ;
+COMENTARIO = "//" { cualquier carácter excepto salto de línea } ;
+
+(* Reglas de desempate:
+   1. Coincidencia más larga: se toma el lexema más largo posible.
+   2. RESERVADA y UNIDAD ganan sobre ID cuando el lexema completo coincide. *)

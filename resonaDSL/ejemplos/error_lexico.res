@@ -1,0 +1,8 @@
+// Programa con errores léxicos: el analizador debe reportarlos todos.
+sistema Edificio {
+  masa p1 = 500 @ kg;
+  masa p2 = 400 kg #
+  si (p1.desp > 0.05 m & p2.desp > 1 m) { alerta "sin cerrar; }
+  alerta "escape \q malo";
+  masa p3 = 99999999999999999999 kg;
+}
