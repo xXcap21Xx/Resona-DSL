@@ -106,6 +106,8 @@ impl ResonaApp {
 fn color_token(kind: &TokenKind, oscuro: bool) -> Color32 {
     // (color en tema oscuro, color en tema claro)
     let (en_oscuro, en_claro) = match kind {
+        // Los lexemas inválidos se pintan de rojo.
+        TokenKind::ErrorLex => ((244, 108, 117), (200, 30, 40)),
         TokenKind::Unidad(_) => ((78, 201, 176), (0, 128, 128)),
         TokenKind::Id(_) => ((220, 220, 220), (30, 30, 30)),
         TokenKind::Entero(_) | TokenKind::Real(_) => ((229, 161, 92), (176, 88, 0)),

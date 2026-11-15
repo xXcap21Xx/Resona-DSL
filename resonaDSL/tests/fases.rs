@@ -228,6 +228,45 @@ fn error_letras_fuera_del_alfabeto() {
     assert_eq!(errores("masa año = 1 kg;"), vec![(1, 7)]);
 }
 
+/// Tokens (clase, lexema) que entrega `analizar`, sin el EOF, y cuántos errores hubo.
+fn con_errores(src: &str) -> (Vec<(TokenKind, String)>, usize) {
+    let (mut tokens, errs) = Lexer::new(src).analizar();
+    assert_eq!(tokens.pop().map(|t| t.kind), Some(Eof), "el último token debe ser EOF");
+    (tokens.into_iter().map(|t| (t.kind, t.lexema)).collect(), errs.len())
+}
+
+#[test]
+fn error_emite_token_error_lex_y_continua() {
+    let (tokens, errores) = con_errores("500 @ kg");
+    assert_eq!(
+        tokens,
+        vec![(Entero(500), "500".into()), (ErrorLex, "@".into()), (unidad("kg"), "kg".into())]
+    );
+    assert_eq!(errores, 1);
+}
+
+#[test]
+fn error_lex_conserva_el_lexema_completo() {
+    // Cadena sin cerrar: el lexema llega hasta el fin de la línea.
+    let (tokens, errores) = con_errores("alerta \"limite;\nmasa");
+    assert_eq!(
+        tokens,
+        vec![(PrAlerta, "alerta".into()), (ErrorLex, "\"limite;".into()), (PrMasa, "masa".into())]
+    );
+    assert_eq!(errores, 1);
+    // Escape inválido y número fuera de rango: un solo ERROR_LEX por lexema.
+    assert_eq!(con_errores(r#""ab\qcd""#), (vec![(ErrorLex, r#""ab\qcd""#.into())], 1));
+    assert_eq!(con_errores("1e999 & x").0[..2], [(ErrorLex, "1e999".into()), (ErrorLex, "&".into())]);
+}
+
+#[test]
+fn error_lex_no_aparece_en_programas_validos() {
+    let src = include_str!("../ejemplos/ok_edificio.res");
+    let (tokens, errores) = Lexer::new(src).analizar();
+    assert!(errores.is_empty());
+    assert!(tokens.iter().all(|t| t.kind != ErrorLex));
+}
+
 // ---------- tabla de símbolos ----------
 
 #[test]

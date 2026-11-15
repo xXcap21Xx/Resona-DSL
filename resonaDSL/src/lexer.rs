@@ -100,15 +100,21 @@ impl Lexer {
     /// Recorre todo el texto y devuelve los tokens, o TODOS los errores léxicos.
     ///
     /// `Result` es la forma de Rust de decir "salió bien (`Ok`) o salió mal (`Err`)".
-    /// Se llama una sola vez por cada `Lexer`.
+    /// Se llama una sola vez por cada `Lexer`. Si devuelve `Ok`, la lista no
+    /// contiene ningún `ERROR_LEX`: la fase sintáctica solo recibe tokens válidos.
     pub fn tokenize(&mut self) -> Result<Vec<Token>, Vec<CompileError>> {
         let (tokens, errors) = self.analizar();
         if errors.is_empty() { Ok(tokens) } else { Err(errors) }
     }
 
-    /// Igual que `tokenize`, pero entrega a la vez los tokens reconocidos y
-    /// los errores. Lo usa la interfaz gráfica, que muestra ambos mientras
-    /// se escribe. `(A, B)` es una tupla: dos valores devueltos juntos.
+    /// Igual que `tokenize`, pero entrega a la vez los tokens y los errores.
+    /// Lo usan la tabla de tokens y la interfaz gráfica, que muestran ambos.
+    /// `(A, B)` es una tupla: dos valores devueltos juntos.
+    ///
+    /// Manejo de errores: por cada lexema inválido se emite un token
+    /// `ERROR_LEX` en la lista de tokens (con el texto culpable) y se guarda
+    /// el mensaje en la lista de errores; después el análisis continúa.
+    /// Hay exactamente un `ERROR_LEX` por cada error.
     pub fn analizar(&mut self) -> (Vec<Token>, Vec<CompileError>) {
         let mut tokens = Vec::new();
         let mut errors = Vec::new();
@@ -135,8 +141,12 @@ impl Lexer {
             };
             match resultado {
                 Ok(kind) => tokens.push(Token { kind, lexema: self.lexema(inicio), pos }),
-                // Se guarda el error y se sigue con el siguiente carácter.
-                Err(e) => errors.push(e),
+                // Se emite ERROR_LEX con lo que se alcanzó a leer, se guarda
+                // el mensaje y se sigue con el siguiente carácter.
+                Err(e) => {
+                    tokens.push(Token { kind: TokenKind::ErrorLex, lexema: self.lexema(inicio), pos });
+                    errors.push(e);
+                }
             }
         }
         (tokens, errors)

@@ -3,6 +3,7 @@
 //! Uso:
 //!   resona <archivo.res>            revisa el archivo
 //!   resona <archivo.res> --tokens   muestra la tabla de tokens y la de símbolos
+//!                                   (los lexemas inválidos salen como ERROR_LEX)
 //!
 //! Solo este archivo imprime en pantalla; las fases devuelven resultados.
 
@@ -46,7 +47,9 @@ fn main() {
 
     // Fase 1: análisis léxico
     let mut lexer = Lexer::new(src);
-    let tokens = lexer.tokenize().unwrap_or_else(|e| fail(&e, src, path));
+    // `analizar` entrega los tokens (con un ERROR_LEX por cada lexema
+    // inválido) y aparte la lista de errores con sus mensajes.
+    let (tokens, errores) = lexer.analizar();
 
     if mode == Some("--tokens") {
         println!("TABLA DE TOKENS");
@@ -70,7 +73,17 @@ fn main() {
             let lugar = format!("{}:{}", s.pos.line, s.pos.col);
             println!("{:<4} {:<14} {:<9} {}", n + 1, s.nombre, lugar, s.usos);
         }
+        // La tabla se muestra aunque haya errores, para ver los ERROR_LEX;
+        // después se explican uno por uno.
+        if !errores.is_empty() {
+            println!();
+            fail(&errores, src, path);
+        }
         return;
+    }
+
+    if !errores.is_empty() {
+        fail(&errores, src, path);
     }
 
     println!(

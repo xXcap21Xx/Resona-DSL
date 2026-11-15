@@ -34,6 +34,12 @@ DELIMITADOR = "{" | "}" | "(" | ")" | ";" | "." ;
 ESPACIO    = blanco { blanco } ;
 COMENTARIO = "//" { cualquier carácter excepto salto de línea } ;
 
+(* error *)
+ERROR_LEX  = cualquier lexema que no coincide con ningún patrón anterior ;
+             (* carácter fuera del alfabeto, "&" o "|" sueltos, cadena sin cerrar,
+                escape inválido, número fuera de rango. Se emite el token, se
+                registra el mensaje con su posición y el análisis continúa. *)
+
 (* Reglas de desempate:
    1. Coincidencia más larga: se toma el lexema más largo posible.
    2. RESERVADA y UNIDAD ganan sobre ID cuando el lexema completo coincide. *)

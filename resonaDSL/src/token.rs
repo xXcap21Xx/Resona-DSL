@@ -65,6 +65,11 @@ pub enum TokenKind {
     PuntoComa,
     Punto,
 
+    /// Lexema que no corresponde a ningún patrón (`ERROR_LEX` en la
+    /// especificación). El texto culpable queda en el campo `lexema` del token
+    /// y la explicación en la lista de errores del analizador.
+    ErrorLex,
+
     /// Fin del archivo. No está en la especificación léxica: lo agrega el
     /// analizador para que la fase sintáctica sepa dónde termina la entrada.
     Eof,
@@ -102,6 +107,7 @@ impl TokenKind {
             TokenKind::ParC => "PAR_C",
             TokenKind::PuntoComa => "PUNTOCOMA",
             TokenKind::Punto => "PUNTO",
+            TokenKind::ErrorLex => "ERROR_LEX",
             TokenKind::Eof => "EOF",
         }
     }
