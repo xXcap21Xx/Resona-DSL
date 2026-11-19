@@ -45,13 +45,7 @@ fn es_letra(c: char) -> bool {
 
 impl Lexer {
     pub fn new(src: &str) -> Self {
-        Self {
-            chars: src.chars().collect(),
-            i: 0,
-            line: 1,
-            col: 1,
-            simbolos: TablaSimbolos::default(),
-        }
+        Self { chars: src.chars().collect(), i: 0, line: 1, col: 1, simbolos: TablaSimbolos::default() }
     }
 
     // ---------- utilidades del cursor ----------
@@ -366,11 +360,7 @@ impl Lexer {
             '.' => TokenKind::Punto,
             // ERROR_LEX: el carácter no inicia ningún patrón.
             otro => {
-                return Err(CompileError::new(
-                    "léxico",
-                    format!("carácter no reconocido {otro:?}"),
-                    pos,
-                ));
+                return Err(CompileError::new("léxico", format!("carácter no reconocido {otro:?}"), pos));
             }
         };
         Ok(kind)

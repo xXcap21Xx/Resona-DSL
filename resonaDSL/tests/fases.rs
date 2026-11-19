@@ -8,8 +8,7 @@ use resona::token::TokenKind::{self, *};
 
 /// Tokens de `src` sin el EOF final. Falla si hay errores léxicos.
 fn kinds(src: &str) -> Vec<TokenKind> {
-    let mut kinds: Vec<TokenKind> =
-        Lexer::new(src).tokenize().unwrap().into_iter().map(|t| t.kind).collect();
+    let mut kinds: Vec<TokenKind> = Lexer::new(src).tokenize().unwrap().into_iter().map(|t| t.kind).collect();
     assert_eq!(kinds.pop(), Some(Eof), "el último token debe ser EOF");
     kinds
 }
@@ -115,10 +114,7 @@ fn lexico_numeros() {
 
 #[test]
 fn lexico_operadores_y_delimitadores() {
-    assert_eq!(
-        kinds("+ - * / ^"),
-        vec![OpArit('+'), OpArit('-'), OpArit('*'), OpArit('/'), OpArit('^')]
-    );
+    assert_eq!(kinds("+ - * / ^"), vec![OpArit('+'), OpArit('-'), OpArit('*'), OpArit('/'), OpArit('^')]);
     assert_eq!(
         kinds("== != < <= > >="),
         vec![rel("=="), rel("!="), rel("<"), rel("<="), rel(">"), rel(">=")]
@@ -177,10 +173,7 @@ fn solape_operadores_de_uno_y_dos_caracteres() {
 #[test]
 fn solape_reservadas_contra_identificadores() {
     assert_eq!(kinds("entre entrada"), vec![PrEntre, id("entrada")]);
-    assert_eq!(
-        kinds("si simular sistema simulacion"),
-        vec![PrSi, PrSimular, PrSistema, id("simulacion")]
-    );
+    assert_eq!(kinds("si simular sistema simulacion"), vec![PrSi, PrSimular, PrSistema, id("simulacion")]);
 }
 
 #[test]
@@ -273,12 +266,8 @@ fn error_lex_no_aparece_en_programas_validos() {
 fn simbolos_guarda_cada_identificador_una_vez() {
     let mut lexer = Lexer::new("masa p1 = 1 kg;\nmasa p2 = 2 kg;\nresorte k entre p1 y p2 = 3 N/m;");
     lexer.tokenize().unwrap();
-    let tabla: Vec<(&str, u32, u32, u32)> = lexer
-        .simbolos
-        .lista()
-        .iter()
-        .map(|s| (s.nombre.as_str(), s.pos.line, s.pos.col, s.usos))
-        .collect();
+    let tabla: Vec<(&str, u32, u32, u32)> =
+        lexer.simbolos.lista().iter().map(|s| (s.nombre.as_str(), s.pos.line, s.pos.col, s.usos)).collect();
     // (nombre, línea, columna, usos); las reservadas y unidades no entran.
     assert_eq!(tabla, vec![("p1", 1, 6, 2), ("p2", 2, 6, 2), ("k", 3, 9, 1)]);
 }

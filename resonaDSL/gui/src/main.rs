@@ -54,7 +54,12 @@ enum Pestana {
 /// Todo lo que la ventana recuerda entre un cuadro y el siguiente.
 struct ResonaApp {
     codigo: String,
-    analisis: Analisis,
+    /// Resultado de la última compilación. `None` = todavía no se compila.
+    /// `Option` es la forma de Rust de decir "puede haber un valor o no".
+    analisis: Option<Analisis>,
+    /// `true` si el código cambió después de la última compilación,
+    /// es decir, las tablas ya no corresponden a lo que hay en el editor.
+    desactualizado: bool,
     pestana: Pestana,
     /// Ruta escrita en la barra superior, para abrir o guardar.
     ruta: String,
@@ -64,22 +69,34 @@ struct ResonaApp {
 
 impl ResonaApp {
     fn new() -> Self {
-        let codigo = String::from(EJEMPLOS[0].1);
-        let analisis = analizar(&codigo);
         Self {
-            codigo,
-            analisis,
+            codigo: String::from(EJEMPLOS[0].1),
+            analisis: None,
+            desactualizado: false,
             pestana: Pestana::Tokens,
             ruta: String::from("ejemplos/ok_edificio.res"),
             aviso: String::new(),
         }
     }
 
-    /// Cambia el texto del editor y repite el análisis léxico.
+    /// Cambia el texto del editor y borra el resultado anterior: el nuevo
+    /// programa no se analiza hasta que se presione "Compilar".
     fn cargar(&mut self, codigo: &str) {
         // Se quita la marca invisible (BOM) que agregan algunos editores.
         self.codigo = String::from(codigo.strip_prefix('\u{feff}').unwrap_or(codigo));
-        self.analisis = analizar(&self.codigo);
+        self.analisis = None;
+        self.desactualizado = false;
+    }
+
+    /// Corre el análisis léxico sobre el texto actual del editor.
+    fn compilar(&mut self) {
+        let analisis = analizar(&self.codigo);
+        // Si hubo errores se abre directo la pestaña de errores.
+        if !analisis.errores.is_empty() {
+            self.pestana = Pestana::Errores;
+        }
+        self.analisis = Some(analisis);
+        self.desactualizado = false;
     }
 
     fn abrir(&mut self) {
@@ -100,20 +117,19 @@ impl ResonaApp {
     }
 }
 
-// ---------- colores ----------
+// ---------- colores (tema oscuro) ----------
 
-/// Color de cada clase de token. Hay una paleta para tema oscuro y otra para claro.
-fn color_token(kind: &TokenKind, oscuro: bool) -> Color32 {
-    // (color en tema oscuro, color en tema claro)
-    let (en_oscuro, en_claro) = match kind {
+/// Color de cada clase de token.
+fn color_token(kind: &TokenKind) -> Color32 {
+    let (r, g, b) = match kind {
         // Los lexemas inválidos se pintan de rojo.
-        TokenKind::ErrorLex => ((244, 108, 117), (200, 30, 40)),
-        TokenKind::Unidad(_) => ((78, 201, 176), (0, 128, 128)),
-        TokenKind::Id(_) => ((220, 220, 220), (30, 30, 30)),
-        TokenKind::Entero(_) | TokenKind::Real(_) => ((229, 161, 92), (176, 88, 0)),
-        TokenKind::Cadena(_) => ((152, 195, 121), (34, 134, 58)),
+        TokenKind::ErrorLex => (244, 108, 117),
+        TokenKind::Unidad(_) => (78, 201, 176),
+        TokenKind::Id(_) => (220, 220, 220),
+        TokenKind::Entero(_) | TokenKind::Real(_) => (229, 161, 92),
+        TokenKind::Cadena(_) => (152, 195, 121),
         TokenKind::OpArit(_) | TokenKind::OpRel(_) | TokenKind::OpLog(_) | TokenKind::OpAsig => {
-            ((198, 146, 233), (136, 57, 187))
+            (198, 146, 233)
         }
         TokenKind::LlaveA
         | TokenKind::LlaveC
@@ -121,25 +137,16 @@ fn color_token(kind: &TokenKind, oscuro: bool) -> Color32 {
         | TokenKind::ParC
         | TokenKind::PuntoComa
         | TokenKind::Punto
-        | TokenKind::Eof => ((150, 150, 150), (110, 110, 110)),
+        | TokenKind::Eof => (150, 150, 150),
         // El resto son las palabras reservadas.
-        _ => ((97, 175, 239), (0, 92, 197)),
+        _ => (97, 175, 239),
     };
-    let (r, g, b) = if oscuro { en_oscuro } else { en_claro };
     Color32::from_rgb(r, g, b)
 }
 
-fn color_comentario(oscuro: bool) -> Color32 {
-    if oscuro { Color32::from_rgb(125, 135, 125) } else { Color32::from_rgb(105, 115, 105) }
-}
-
-fn color_error(oscuro: bool) -> Color32 {
-    if oscuro { Color32::from_rgb(255, 100, 100) } else { Color32::from_rgb(200, 30, 30) }
-}
-
-fn color_correcto(oscuro: bool) -> Color32 {
-    if oscuro { Color32::from_rgb(120, 200, 120) } else { Color32::from_rgb(30, 130, 60) }
-}
+const COLOR_COMENTARIO: Color32 = Color32::from_rgb(125, 135, 125);
+const COLOR_ERROR: Color32 = Color32::from_rgb(255, 100, 100);
+const COLOR_CORRECTO: Color32 = Color32::from_rgb(120, 200, 120);
 
 // ---------- resaltado del editor ----------
 
@@ -166,17 +173,13 @@ fn byte_de(codigo: &str, inicios: &[usize], pos: Pos) -> usize {
 
 /// Pinta el texto que quedó entre dos tokens. Ahí solo puede haber espacios,
 /// comentarios (`// ...`) o texto que el analizador rechazó (errores).
-fn pintar_hueco(job: &mut LayoutJob, hueco: &str, fuente: &FontId, oscuro: bool) {
-    let comentario = TextFormat {
-        font_id: fuente.clone(),
-        color: color_comentario(oscuro),
-        italics: true,
-        ..Default::default()
-    };
+fn pintar_hueco(job: &mut LayoutJob, hueco: &str, fuente: &FontId) {
+    let comentario =
+        TextFormat { font_id: fuente.clone(), color: COLOR_COMENTARIO, italics: true, ..Default::default() };
     let error = TextFormat {
         font_id: fuente.clone(),
-        color: color_error(oscuro),
-        underline: Stroke::new(1.5, color_error(oscuro)),
+        color: COLOR_ERROR,
+        underline: Stroke::new(1.5, COLOR_ERROR),
         ..Default::default()
     };
     // Se revisa línea por línea porque un comentario termina en el salto de línea.
@@ -198,7 +201,7 @@ fn pintar_hueco(job: &mut LayoutJob, hueco: &str, fuente: &FontId, oscuro: bool)
 }
 
 /// Arma el texto coloreado del editor: cada token con el color de su clase.
-fn resaltar(codigo: &str, fuente: &FontId, oscuro: bool) -> LayoutJob {
+fn resaltar(codigo: &str, fuente: &FontId) -> LayoutJob {
     let (tokens, _) = Lexer::new(codigo).analizar();
     let inicios = inicios_de_linea(codigo);
     let mut job = LayoutJob::default();
@@ -209,16 +212,13 @@ fn resaltar(codigo: &str, fuente: &FontId, oscuro: bool) -> LayoutJob {
         }
         let inicio = byte_de(codigo, &inicios, token.pos);
         let fin = inicio + token.lexema.len();
-        pintar_hueco(&mut job, &codigo[cursor..inicio], fuente, oscuro);
-        let formato = TextFormat {
-            font_id: fuente.clone(),
-            color: color_token(&token.kind, oscuro),
-            ..Default::default()
-        };
+        pintar_hueco(&mut job, &codigo[cursor..inicio], fuente);
+        let formato =
+            TextFormat { font_id: fuente.clone(), color: color_token(&token.kind), ..Default::default() };
         job.append(&codigo[inicio..fin], 0.0, formato);
         cursor = fin;
     }
-    pintar_hueco(&mut job, &codigo[cursor..], fuente, oscuro);
+    pintar_hueco(&mut job, &codigo[cursor..], fuente);
     job
 }
 
@@ -227,18 +227,13 @@ fn resaltar(codigo: &str, fuente: &FontId, oscuro: bool) -> LayoutJob {
 impl eframe::App for ResonaApp {
     /// egui llama a esta función cada vez que hay que redibujar la ventana.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let oscuro = ui.visuals().dark_mode;
-
         egui::Panel::top("barra").show(ui, |ui| self.barra_superior(ui));
         egui::Panel::bottom("errores")
             .resizable(true)
             .default_size(130.0)
-            .show(ui, |ui| self.panel_errores(ui, oscuro));
-        egui::Panel::right("tablas")
-            .resizable(true)
-            .default_size(470.0)
-            .show(ui, |ui| self.panel_tablas(ui, oscuro));
-        egui::CentralPanel::default().show(ui, |ui| self.editor(ui, oscuro));
+            .show(ui, |ui| self.panel_errores(ui));
+        egui::Panel::right("tablas").resizable(true).default_size(470.0).show(ui, |ui| self.panel_tablas(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.editor(ui));
     }
 }
 
@@ -247,7 +242,19 @@ impl ResonaApp {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.heading("Resona");
-            ui.weak("fase 1: análisis léxico");
+            ui.separator();
+
+            // Botón para compilar a mano. También funciona con la tecla F5.
+            let boton = egui::Button::new(RichText::new("Compilar").strong());
+            let f5 = ui.input(|i| i.key_pressed(egui::Key::F5));
+            if ui.add(boton).on_hover_text("Analizar el programa (F5)").clicked() || f5 {
+                self.compilar();
+            }
+            if self.analisis.is_none() {
+                ui.weak("sin compilar");
+            } else if self.desactualizado {
+                ui.weak("el código cambió: vuelve a compilar");
+            }
             ui.separator();
 
             egui::ComboBox::from_id_salt("ejemplos").selected_text("Ejemplos").show_ui(ui, |ui| {
@@ -269,16 +276,11 @@ impl ResonaApp {
                 self.guardar();
             }
             ui.weak(self.aviso.as_str());
-
-            // Botones de tema claro/oscuro, alineados a la derecha.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::widgets::global_theme_preference_buttons(ui);
-            });
         });
         ui.add_space(4.0);
     }
 
-    fn editor(&mut self, ui: &mut egui::Ui, oscuro: bool) {
+    fn editor(&mut self, ui: &mut egui::Ui) {
         let fuente = FontId::monospace(15.0);
 
         // Números de línea: "1\n2\n3\n..." en una columna a la izquierda.
@@ -288,15 +290,13 @@ impl ResonaApp {
         // El "layouter" le dice al editor cómo colorear el texto que contiene.
         let fuente_editor = fuente.clone();
         let mut layouter = |ui: &egui::Ui, texto: &dyn egui::TextBuffer, _ancho: f32| {
-            let job = resaltar(texto.as_str(), &fuente_editor, oscuro);
+            let job = resaltar(texto.as_str(), &fuente_editor);
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
-                ui.label(
-                    RichText::new(numeros.join("\n")).font(fuente.clone()).color(color_comentario(oscuro)),
-                );
+                ui.label(RichText::new(numeros.join("\n")).font(fuente.clone()).color(COLOR_COMENTARIO));
                 let respuesta = ui.add(
                     egui::TextEdit::multiline(&mut self.codigo)
                         .font(fuente.clone())
@@ -306,26 +306,32 @@ impl ResonaApp {
                         .lock_focus(true)
                         .layouter(&mut layouter),
                 );
-                // Si el usuario escribió algo, se repite el análisis léxico.
-                if respuesta.changed() {
-                    self.analisis = analizar(&self.codigo);
+                // Si el usuario escribió algo, NO se vuelve a analizar: solo se
+                // marca que el resultado mostrado ya no corresponde al código.
+                if respuesta.changed() && self.analisis.is_some() {
+                    self.desactualizado = true;
                 }
             });
         });
     }
 
-    fn panel_tablas(&mut self, ui: &mut egui::Ui, oscuro: bool) {
+    fn panel_tablas(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
+        // `let ... else`: si todavía no se compila, se muestra un aviso y se sale.
+        let Some(analisis) = &self.analisis else {
+            ui.weak("Presiona «Compilar» (F5) para ver los tokens, los símbolos y los errores.");
+            return;
+        };
         ui.horizontal(|ui| {
-            let n_tokens = self.analisis.tokens.len().saturating_sub(1); // sin EOF
-            let n_simbolos = self.analisis.simbolos.len();
+            let n_tokens = analisis.tokens.len().saturating_sub(1); // sin EOF
+            let n_simbolos = analisis.simbolos.len();
             ui.selectable_value(&mut self.pestana, Pestana::Tokens, format!("Tokens ({n_tokens})"));
             ui.selectable_value(&mut self.pestana, Pestana::Simbolos, format!("Símbolos ({n_simbolos})"));
             // El título de la pestaña se pinta de rojo cuando hay errores.
-            let n_errores = self.analisis.errores.len();
+            let n_errores = analisis.errores.len();
             let mut titulo = RichText::new(format!("Errores ({n_errores})"));
             if n_errores > 0 {
-                titulo = titulo.color(color_error(oscuro));
+                titulo = titulo.color(COLOR_ERROR);
             }
             ui.selectable_value(&mut self.pestana, Pestana::Errores, titulo);
         });
@@ -338,20 +344,18 @@ impl ResonaApp {
                         ui.strong(titulo);
                     }
                     ui.end_row();
-                    for t in &self.analisis.tokens {
+                    for t in &analisis.tokens {
                         ui.monospace(format!("{}:{}", t.pos.line, t.pos.col));
                         ui.monospace(t.lexema.as_str());
-                        ui.label(
-                            RichText::new(t.kind.nombre()).monospace().color(color_token(&t.kind, oscuro)),
-                        );
+                        ui.label(RichText::new(t.kind.nombre()).monospace().color(color_token(&t.kind)));
                         ui.monospace(t.kind.atributo());
                         ui.end_row();
                     }
                 });
             }
             Pestana::Errores => {
-                if self.analisis.errores.is_empty() {
-                    ui.colored_label(color_correcto(oscuro), "Sin errores léxicos");
+                if analisis.errores.is_empty() {
+                    ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos");
                     return;
                 }
                 // Líneas del programa, para mostrar el texto donde ocurrió cada error.
@@ -361,10 +365,10 @@ impl ResonaApp {
                         ui.strong(titulo);
                     }
                     ui.end_row();
-                    for (n, e) in self.analisis.errores.iter().enumerate() {
+                    for (n, e) in analisis.errores.iter().enumerate() {
                         ui.monospace(format!("{}", n + 1));
                         ui.monospace(format!("{}:{}", e.pos.line, e.pos.col));
-                        ui.colored_label(color_error(oscuro), e.phase);
+                        ui.colored_label(COLOR_ERROR, e.phase);
                         ui.label(e.msg.as_str());
                         // `get` devuelve `None` si la línea no existe, en vez de fallar.
                         let texto = lineas.get(e.pos.line as usize - 1).copied().unwrap_or("");
@@ -380,7 +384,7 @@ impl ResonaApp {
                     }
                     ui.end_row();
                     // `enumerate` entrega cada elemento junto con su número (desde 0).
-                    for (n, s) in self.analisis.simbolos.iter().enumerate() {
+                    for (n, s) in analisis.simbolos.iter().enumerate() {
                         ui.monospace(format!("{}", n + 1));
                         ui.monospace(s.nombre.as_str());
                         ui.monospace(format!("{}:{}", s.pos.line, s.pos.col));
@@ -392,13 +396,17 @@ impl ResonaApp {
         });
     }
 
-    fn panel_errores(&mut self, ui: &mut egui::Ui, oscuro: bool) {
+    fn panel_errores(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        let errores = &self.analisis.errores;
+        let Some(analisis) = &self.analisis else {
+            ui.weak("Sin compilar");
+            return;
+        };
+        let errores = &analisis.errores;
         if errores.is_empty() {
-            ui.colored_label(color_correcto(oscuro), "Sin errores léxicos");
+            ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos");
         } else {
-            ui.colored_label(color_error(oscuro), format!("{} error(es) léxicos", errores.len()));
+            ui.colored_label(COLOR_ERROR, format!("{} error(es) léxicos", errores.len()));
         }
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -428,5 +436,13 @@ fn main() -> eframe::Result {
         app.abrir();
     }
     // El último argumento es una función que crea la aplicación al abrir la ventana.
-    eframe::run_native("Resona", opciones, Box::new(|_cc| Ok(Box::new(app))))
+    eframe::run_native(
+        "Resona",
+        opciones,
+        Box::new(|cc| {
+            // La interfaz siempre usa el tema oscuro, sin importar el del sistema.
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            Ok(Box::new(app))
+        }),
+    )
 }
