@@ -45,6 +45,9 @@ struct Analisis {
     tokens: Vec<Token>,
     errores: Vec<CompileError>,
     simbolos: Vec<Simbolo>,
+    /// Copia del código tal como estaba al compilar. Las posiciones de los
+    /// errores se refieren a este texto, no al que hay ahora en el editor.
+    codigo: String,
 }
 
 fn analizar(codigo: &str) -> Analisis {
@@ -54,6 +57,7 @@ fn analizar(codigo: &str) -> Analisis {
         tokens,
         errores,
         simbolos: lexer.simbolos.lista().to_vec(),
+        codigo: String::from(codigo),
     }
 }
 
@@ -432,7 +436,8 @@ impl ResonaApp {
                         return;
                     }
                     // Líneas del programa, para mostrar el texto donde ocurrió cada error.
-                    let lineas: Vec<&str> = self.codigo.lines().collect();
+                    // Se usa el código compilado: si el editor cambió, sus líneas ya no coinciden.
+                    let lineas: Vec<&str> = analisis.codigo.lines().collect();
                     egui::Grid::new("tabla_errores")
                         .striped(true)
                         .spacing([18.0, 4.0])
