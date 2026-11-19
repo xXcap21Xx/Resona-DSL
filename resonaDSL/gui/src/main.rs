@@ -24,9 +24,18 @@ use resona::token::{Pos, Token, TokenKind};
 
 /// Programas de ejemplo. `include_str!` copia el archivo dentro del ejecutable.
 const EJEMPLOS: &[(&str, &str)] = &[
-    ("Edificio de dos pisos", include_str!("../../ejemplos/ok_edificio.res")),
-    ("Lexemas que se solapan", include_str!("../../ejemplos/ok_solapes.res")),
-    ("Programa con errores", include_str!("../../ejemplos/error_lexico.res")),
+    (
+        "Edificio de dos pisos",
+        include_str!("../../ejemplos/ok_edificio.res"),
+    ),
+    (
+        "Lexemas que se solapan",
+        include_str!("../../ejemplos/ok_solapes.res"),
+    ),
+    (
+        "Programa con errores",
+        include_str!("../../ejemplos/error_lexico.res"),
+    ),
 ];
 
 // ---------- datos ----------
@@ -41,7 +50,11 @@ struct Analisis {
 fn analizar(codigo: &str) -> Analisis {
     let mut lexer = Lexer::new(codigo);
     let (tokens, errores) = lexer.analizar();
-    Analisis { tokens, errores, simbolos: lexer.simbolos.lista().to_vec() }
+    Analisis {
+        tokens,
+        errores,
+        simbolos: lexer.simbolos.lista().to_vec(),
+    }
 }
 
 #[derive(PartialEq)]
@@ -91,9 +104,12 @@ impl ResonaApp {
     /// Corre el análisis léxico sobre el texto actual del editor.
     fn compilar(&mut self) {
         let analisis = analizar(&self.codigo);
-        // Si hubo errores se abre directo la pestaña de errores.
         if !analisis.errores.is_empty() {
+            // Si hubo errores se abre directo la pestaña de errores.
             self.pestana = Pestana::Errores;
+        } else if self.pestana == Pestana::Errores {
+            // Sin errores, esa pestaña quedaría vacía: se regresa a la de tokens.
+            self.pestana = Pestana::Tokens;
         }
         self.analisis = Some(analisis);
         self.desactualizado = false;
@@ -125,7 +141,7 @@ fn color_token(kind: &TokenKind) -> Color32 {
         // Los lexemas inválidos se pintan de rojo.
         TokenKind::ErrorLex => (244, 108, 117),
         TokenKind::Unidad(_) => (78, 201, 176),
-        TokenKind::Id(_) => (220, 220, 220),
+        TokenKind::Id(_) => (TEXTO.0, TEXTO.1, TEXTO.2),
         TokenKind::Entero(_) | TokenKind::Real(_) => (229, 161, 92),
         TokenKind::Cadena(_) => (152, 195, 121),
         TokenKind::OpArit(_) | TokenKind::OpRel(_) | TokenKind::OpLog(_) | TokenKind::OpAsig => {
@@ -144,6 +160,9 @@ fn color_token(kind: &TokenKind) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// Color del texto normal (identificadores y texto sin clasificar).
+const TEXTO: (u8, u8, u8) = (220, 220, 220);
+const COLOR_TEXTO: Color32 = Color32::from_rgb(TEXTO.0, TEXTO.1, TEXTO.2);
 const COLOR_COMENTARIO: Color32 = Color32::from_rgb(125, 135, 125);
 const COLOR_ERROR: Color32 = Color32::from_rgb(255, 100, 100);
 const COLOR_CORRECTO: Color32 = Color32::from_rgb(120, 200, 120);
@@ -171,17 +190,35 @@ fn byte_de(codigo: &str, inicios: &[usize], pos: Pos) -> usize {
     }
 }
 
+/// Formato del texto rechazado por el analizador. Solo se marca en rojo y
+/// subrayado después de presionar "Compilar"; antes se ve como texto normal.
+fn formato_error(fuente: &FontId, mostrar_errores: bool) -> TextFormat {
+    if mostrar_errores {
+        TextFormat {
+            font_id: fuente.clone(),
+            color: COLOR_ERROR,
+            underline: Stroke::new(1.5, COLOR_ERROR),
+            ..Default::default()
+        }
+    } else {
+        TextFormat {
+            font_id: fuente.clone(),
+            color: COLOR_TEXTO,
+            ..Default::default()
+        }
+    }
+}
+
 /// Pinta el texto que quedó entre dos tokens. Ahí solo puede haber espacios,
 /// comentarios (`// ...`) o texto que el analizador rechazó (errores).
-fn pintar_hueco(job: &mut LayoutJob, hueco: &str, fuente: &FontId) {
-    let comentario =
-        TextFormat { font_id: fuente.clone(), color: COLOR_COMENTARIO, italics: true, ..Default::default() };
-    let error = TextFormat {
+fn pintar_hueco(job: &mut LayoutJob, hueco: &str, fuente: &FontId, mostrar_errores: bool) {
+    let comentario = TextFormat {
         font_id: fuente.clone(),
-        color: COLOR_ERROR,
-        underline: Stroke::new(1.5, COLOR_ERROR),
+        color: COLOR_COMENTARIO,
+        italics: true,
         ..Default::default()
     };
+    let error = formato_error(fuente, mostrar_errores);
     // Se revisa línea por línea porque un comentario termina en el salto de línea.
     for linea in hueco.split_inclusive('\n') {
         let (antes, resto) = match linea.find("//") {
@@ -201,7 +238,12 @@ fn pintar_hueco(job: &mut LayoutJob, hueco: &str, fuente: &FontId) {
 }
 
 /// Arma el texto coloreado del editor: cada token con el color de su clase.
-fn resaltar(codigo: &str, fuente: &FontId) -> LayoutJob {
+///
+/// Esto solo da color mientras se escribe (como cualquier editor de código);
+/// los resultados del análisis —tablas y errores— esperan al botón "Compilar".
+/// Por eso los errores léxicos solo se marcan si `mostrar_errores` es `true`,
+/// es decir, si ya se compiló y el código no ha cambiado desde entonces.
+fn resaltar(codigo: &str, fuente: &FontId, mostrar_errores: bool) -> LayoutJob {
     let (tokens, _) = Lexer::new(codigo).analizar();
     let inicios = inicios_de_linea(codigo);
     let mut job = LayoutJob::default();
@@ -212,13 +254,20 @@ fn resaltar(codigo: &str, fuente: &FontId) -> LayoutJob {
         }
         let inicio = byte_de(codigo, &inicios, token.pos);
         let fin = inicio + token.lexema.len();
-        pintar_hueco(&mut job, &codigo[cursor..inicio], fuente);
-        let formato =
-            TextFormat { font_id: fuente.clone(), color: color_token(&token.kind), ..Default::default() };
+        pintar_hueco(&mut job, &codigo[cursor..inicio], fuente, mostrar_errores);
+        let formato = if token.kind == TokenKind::ErrorLex {
+            formato_error(fuente, mostrar_errores)
+        } else {
+            TextFormat {
+                font_id: fuente.clone(),
+                color: color_token(&token.kind),
+                ..Default::default()
+            }
+        };
         job.append(&codigo[inicio..fin], 0.0, formato);
         cursor = fin;
     }
-    pintar_hueco(&mut job, &codigo[cursor..], fuente);
+    pintar_hueco(&mut job, &codigo[cursor..], fuente, mostrar_errores);
     job
 }
 
@@ -232,7 +281,10 @@ impl eframe::App for ResonaApp {
             .resizable(true)
             .default_size(130.0)
             .show(ui, |ui| self.panel_errores(ui));
-        egui::Panel::right("tablas").resizable(true).default_size(470.0).show(ui, |ui| self.panel_tablas(ui));
+        egui::Panel::right("tablas")
+            .resizable(true)
+            .default_size(470.0)
+            .show(ui, |ui| self.panel_tablas(ui));
         egui::CentralPanel::default().show(ui, |ui| self.editor(ui));
     }
 }
@@ -257,14 +309,16 @@ impl ResonaApp {
             }
             ui.separator();
 
-            egui::ComboBox::from_id_salt("ejemplos").selected_text("Ejemplos").show_ui(ui, |ui| {
-                for (nombre, codigo) in EJEMPLOS {
-                    if ui.selectable_label(false, *nombre).clicked() {
-                        self.cargar(codigo);
-                        self.aviso.clear();
+            egui::ComboBox::from_id_salt("ejemplos")
+                .selected_text("Ejemplos")
+                .show_ui(ui, |ui| {
+                    for (nombre, codigo) in EJEMPLOS {
+                        if ui.selectable_label(false, *nombre).clicked() {
+                            self.cargar(codigo);
+                            self.aviso.clear();
+                        }
                     }
-                }
-            });
+                });
             ui.separator();
 
             ui.label("Archivo:");
@@ -289,14 +343,20 @@ impl ResonaApp {
 
         // El "layouter" le dice al editor cómo colorear el texto que contiene.
         let fuente_editor = fuente.clone();
+        // Los errores se marcan solo si ya se compiló y el código no ha cambiado.
+        let mostrar_errores = self.analisis.is_some() && !self.desactualizado;
         let mut layouter = |ui: &egui::Ui, texto: &dyn egui::TextBuffer, _ancho: f32| {
-            let job = resaltar(texto.as_str(), &fuente_editor);
+            let job = resaltar(texto.as_str(), &fuente_editor, mostrar_errores);
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
-                ui.label(RichText::new(numeros.join("\n")).font(fuente.clone()).color(COLOR_COMENTARIO));
+                ui.label(
+                    RichText::new(numeros.join("\n"))
+                        .font(fuente.clone())
+                        .color(COLOR_COMENTARIO),
+                );
                 let respuesta = ui.add(
                     egui::TextEdit::multiline(&mut self.codigo)
                         .font(fuente.clone())
@@ -326,7 +386,11 @@ impl ResonaApp {
             let n_tokens = analisis.tokens.len().saturating_sub(1); // sin EOF
             let n_simbolos = analisis.simbolos.len();
             ui.selectable_value(&mut self.pestana, Pestana::Tokens, format!("Tokens ({n_tokens})"));
-            ui.selectable_value(&mut self.pestana, Pestana::Simbolos, format!("Símbolos ({n_simbolos})"));
+            ui.selectable_value(
+                &mut self.pestana,
+                Pestana::Simbolos,
+                format!("Símbolos ({n_simbolos})"),
+            );
             // El título de la pestaña se pinta de rojo cuando hay errores.
             let n_errores = analisis.errores.len();
             let mut titulo = RichText::new(format!("Errores ({n_errores})"));
@@ -337,63 +401,78 @@ impl ResonaApp {
         });
         ui.separator();
 
-        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| match self.pestana {
-            Pestana::Tokens => {
-                egui::Grid::new("tabla_tokens").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-                    for titulo in ["LÍN:COL", "LEXEMA", "TOKEN", "ATRIBUTO"] {
-                        ui.strong(titulo);
-                    }
-                    ui.end_row();
-                    for t in &analisis.tokens {
-                        ui.monospace(format!("{}:{}", t.pos.line, t.pos.col));
-                        ui.monospace(t.lexema.as_str());
-                        ui.label(RichText::new(t.kind.nombre()).monospace().color(color_token(&t.kind)));
-                        ui.monospace(t.kind.atributo());
-                        ui.end_row();
-                    }
-                });
-            }
-            Pestana::Errores => {
-                if analisis.errores.is_empty() {
-                    ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos");
-                    return;
+        egui::ScrollArea::both()
+            .auto_shrink(false)
+            .show(ui, |ui| match self.pestana {
+                Pestana::Tokens => {
+                    egui::Grid::new("tabla_tokens")
+                        .striped(true)
+                        .spacing([18.0, 4.0])
+                        .show(ui, |ui| {
+                            for titulo in ["LÍN:COL", "LEXEMA", "TOKEN", "ATRIBUTO"] {
+                                ui.strong(titulo);
+                            }
+                            ui.end_row();
+                            for t in &analisis.tokens {
+                                ui.monospace(format!("{}:{}", t.pos.line, t.pos.col));
+                                ui.monospace(t.lexema.as_str());
+                                ui.label(
+                                    RichText::new(t.kind.nombre())
+                                        .monospace()
+                                        .color(color_token(&t.kind)),
+                                );
+                                ui.monospace(t.kind.atributo());
+                                ui.end_row();
+                            }
+                        });
                 }
-                // Líneas del programa, para mostrar el texto donde ocurrió cada error.
-                let lineas: Vec<&str> = self.codigo.lines().collect();
-                egui::Grid::new("tabla_errores").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-                    for titulo in ["#", "LÍN:COL", "FASE", "DESCRIPCIÓN", "LÍNEA DEL PROGRAMA"] {
-                        ui.strong(titulo);
+                Pestana::Errores => {
+                    if analisis.errores.is_empty() {
+                        ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos");
+                        return;
                     }
-                    ui.end_row();
-                    for (n, e) in analisis.errores.iter().enumerate() {
-                        ui.monospace(format!("{}", n + 1));
-                        ui.monospace(format!("{}:{}", e.pos.line, e.pos.col));
-                        ui.colored_label(COLOR_ERROR, e.phase);
-                        ui.label(e.msg.as_str());
-                        // `get` devuelve `None` si la línea no existe, en vez de fallar.
-                        let texto = lineas.get(e.pos.line as usize - 1).copied().unwrap_or("");
-                        ui.monospace(texto.trim());
-                        ui.end_row();
-                    }
-                });
-            }
-            Pestana::Simbolos => {
-                egui::Grid::new("tabla_simbolos").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-                    for titulo in ["#", "NOMBRE", "LÍN:COL", "USOS"] {
-                        ui.strong(titulo);
-                    }
-                    ui.end_row();
-                    // `enumerate` entrega cada elemento junto con su número (desde 0).
-                    for (n, s) in analisis.simbolos.iter().enumerate() {
-                        ui.monospace(format!("{}", n + 1));
-                        ui.monospace(s.nombre.as_str());
-                        ui.monospace(format!("{}:{}", s.pos.line, s.pos.col));
-                        ui.monospace(format!("{}", s.usos));
-                        ui.end_row();
-                    }
-                });
-            }
-        });
+                    // Líneas del programa, para mostrar el texto donde ocurrió cada error.
+                    let lineas: Vec<&str> = self.codigo.lines().collect();
+                    egui::Grid::new("tabla_errores")
+                        .striped(true)
+                        .spacing([18.0, 4.0])
+                        .show(ui, |ui| {
+                            for titulo in ["#", "LÍN:COL", "FASE", "DESCRIPCIÓN", "LÍNEA DEL PROGRAMA"] {
+                                ui.strong(titulo);
+                            }
+                            ui.end_row();
+                            for (n, e) in analisis.errores.iter().enumerate() {
+                                ui.monospace(format!("{}", n + 1));
+                                ui.monospace(format!("{}:{}", e.pos.line, e.pos.col));
+                                ui.colored_label(COLOR_ERROR, e.phase);
+                                ui.label(e.msg.as_str());
+                                // `get` devuelve `None` si la línea no existe, en vez de fallar.
+                                let texto = lineas.get(e.pos.line as usize - 1).copied().unwrap_or("");
+                                ui.monospace(texto.trim());
+                                ui.end_row();
+                            }
+                        });
+                }
+                Pestana::Simbolos => {
+                    egui::Grid::new("tabla_simbolos")
+                        .striped(true)
+                        .spacing([18.0, 4.0])
+                        .show(ui, |ui| {
+                            for titulo in ["#", "NOMBRE", "LÍN:COL", "USOS"] {
+                                ui.strong(titulo);
+                            }
+                            ui.end_row();
+                            // `enumerate` entrega cada elemento junto con su número (desde 0).
+                            for (n, s) in analisis.simbolos.iter().enumerate() {
+                                ui.monospace(format!("{}", n + 1));
+                                ui.monospace(s.nombre.as_str());
+                                ui.monospace(format!("{}:{}", s.pos.line, s.pos.col));
+                                ui.monospace(format!("{}", s.usos));
+                                ui.end_row();
+                            }
+                        });
+                }
+            });
     }
 
     fn panel_errores(&mut self, ui: &mut egui::Ui) {

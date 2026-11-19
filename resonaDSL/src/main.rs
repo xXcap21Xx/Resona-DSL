@@ -56,7 +56,13 @@ fn main() {
         println!("{:<9} {:<14} {:<16} ATRIBUTO", "LIN:COL", "LEXEMA", "TOKEN");
         for t in &tokens {
             let lugar = format!("{}:{}", t.pos.line, t.pos.col);
-            println!("{:<9} {:<14} {:<16} {}", lugar, t.lexema, t.kind.nombre(), t.kind.atributo());
+            println!(
+                "{:<9} {:<14} {:<16} {}",
+                lugar,
+                t.lexema,
+                t.kind.nombre(),
+                t.kind.atributo()
+            );
         }
 
         println!();

@@ -8,7 +8,12 @@ use resona::token::TokenKind::{self, *};
 
 /// Tokens de `src` sin el EOF final. Falla si hay errores léxicos.
 fn kinds(src: &str) -> Vec<TokenKind> {
-    let mut kinds: Vec<TokenKind> = Lexer::new(src).tokenize().unwrap().into_iter().map(|t| t.kind).collect();
+    let mut kinds: Vec<TokenKind> = Lexer::new(src)
+        .tokenize()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.kind)
+        .collect();
     assert_eq!(kinds.pop(), Some(Eof), "el último token debe ser EOF");
     kinds
 }
@@ -109,18 +114,27 @@ fn lexico_todas_las_reservadas_y_unidades() {
 #[test]
 fn lexico_numeros() {
     assert_eq!(kinds("10 500"), vec![Entero(10), Entero(500)]);
-    assert_eq!(kinds("0.05 2.5e5 1e-3 2E+2"), vec![Real(0.05), Real(250000.0), Real(0.001), Real(200.0)]);
+    assert_eq!(
+        kinds("0.05 2.5e5 1e-3 2E+2"),
+        vec![Real(0.05), Real(250000.0), Real(0.001), Real(200.0)]
+    );
 }
 
 #[test]
 fn lexico_operadores_y_delimitadores() {
-    assert_eq!(kinds("+ - * / ^"), vec![OpArit('+'), OpArit('-'), OpArit('*'), OpArit('/'), OpArit('^')]);
+    assert_eq!(
+        kinds("+ - * / ^"),
+        vec![OpArit('+'), OpArit('-'), OpArit('*'), OpArit('/'), OpArit('^')]
+    );
     assert_eq!(
         kinds("== != < <= > >="),
         vec![rel("=="), rel("!="), rel("<"), rel("<="), rel(">"), rel(">=")]
     );
     assert_eq!(kinds("&& || ! ="), vec![log("&&"), log("||"), log("!"), OpAsig]);
-    assert_eq!(kinds("{ } ( ) ; ."), vec![LlaveA, LlaveC, ParA, ParC, PuntoComa, Punto]);
+    assert_eq!(
+        kinds("{ } ( ) ; ."),
+        vec![LlaveA, LlaveC, ParA, ParC, PuntoComa, Punto]
+    );
 }
 
 #[test]
@@ -173,12 +187,18 @@ fn solape_operadores_de_uno_y_dos_caracteres() {
 #[test]
 fn solape_reservadas_contra_identificadores() {
     assert_eq!(kinds("entre entrada"), vec![PrEntre, id("entrada")]);
-    assert_eq!(kinds("si simular sistema simulacion"), vec![PrSi, PrSimular, PrSistema, id("simulacion")]);
+    assert_eq!(
+        kinds("si simular sistema simulacion"),
+        vec![PrSi, PrSimular, PrSistema, id("simulacion")]
+    );
 }
 
 #[test]
 fn solape_unidades_contra_identificadores() {
-    assert_eq!(kinds("m ms m1 mss"), vec![unidad("m"), unidad("ms"), id("m1"), id("mss")]);
+    assert_eq!(
+        kinds("m ms m1 mss"),
+        vec![unidad("m"), unidad("ms"), id("m1"), id("mss")]
+    );
     assert_eq!(kinds("0.05m"), vec![Real(0.05), unidad("m")]);
 }
 
@@ -224,8 +244,15 @@ fn error_letras_fuera_del_alfabeto() {
 /// Tokens (clase, lexema) que entrega `analizar`, sin el EOF, y cuántos errores hubo.
 fn con_errores(src: &str) -> (Vec<(TokenKind, String)>, usize) {
     let (mut tokens, errs) = Lexer::new(src).analizar();
-    assert_eq!(tokens.pop().map(|t| t.kind), Some(Eof), "el último token debe ser EOF");
-    (tokens.into_iter().map(|t| (t.kind, t.lexema)).collect(), errs.len())
+    assert_eq!(
+        tokens.pop().map(|t| t.kind),
+        Some(Eof),
+        "el último token debe ser EOF"
+    );
+    (
+        tokens.into_iter().map(|t| (t.kind, t.lexema)).collect(),
+        errs.len(),
+    )
 }
 
 #[test]
@@ -233,7 +260,11 @@ fn error_emite_token_error_lex_y_continua() {
     let (tokens, errores) = con_errores("500 @ kg");
     assert_eq!(
         tokens,
-        vec![(Entero(500), "500".into()), (ErrorLex, "@".into()), (unidad("kg"), "kg".into())]
+        vec![
+            (Entero(500), "500".into()),
+            (ErrorLex, "@".into()),
+            (unidad("kg"), "kg".into())
+        ]
     );
     assert_eq!(errores, 1);
 }
@@ -244,12 +275,22 @@ fn error_lex_conserva_el_lexema_completo() {
     let (tokens, errores) = con_errores("alerta \"limite;\nmasa");
     assert_eq!(
         tokens,
-        vec![(PrAlerta, "alerta".into()), (ErrorLex, "\"limite;".into()), (PrMasa, "masa".into())]
+        vec![
+            (PrAlerta, "alerta".into()),
+            (ErrorLex, "\"limite;".into()),
+            (PrMasa, "masa".into())
+        ]
     );
     assert_eq!(errores, 1);
     // Escape inválido y número fuera de rango: un solo ERROR_LEX por lexema.
-    assert_eq!(con_errores(r#""ab\qcd""#), (vec![(ErrorLex, r#""ab\qcd""#.into())], 1));
-    assert_eq!(con_errores("1e999 & x").0[..2], [(ErrorLex, "1e999".into()), (ErrorLex, "&".into())]);
+    assert_eq!(
+        con_errores(r#""ab\qcd""#),
+        (vec![(ErrorLex, r#""ab\qcd""#.into())], 1)
+    );
+    assert_eq!(
+        con_errores("1e999 & x").0[..2],
+        [(ErrorLex, "1e999".into()), (ErrorLex, "&".into())]
+    );
 }
 
 #[test]
@@ -266,8 +307,12 @@ fn error_lex_no_aparece_en_programas_validos() {
 fn simbolos_guarda_cada_identificador_una_vez() {
     let mut lexer = Lexer::new("masa p1 = 1 kg;\nmasa p2 = 2 kg;\nresorte k entre p1 y p2 = 3 N/m;");
     lexer.tokenize().unwrap();
-    let tabla: Vec<(&str, u32, u32, u32)> =
-        lexer.simbolos.lista().iter().map(|s| (s.nombre.as_str(), s.pos.line, s.pos.col, s.usos)).collect();
+    let tabla: Vec<(&str, u32, u32, u32)> = lexer
+        .simbolos
+        .lista()
+        .iter()
+        .map(|s| (s.nombre.as_str(), s.pos.line, s.pos.col, s.usos))
+        .collect();
     // (nombre, línea, columna, usos); las reservadas y unidades no entran.
     assert_eq!(tabla, vec![("p1", 1, 6, 2), ("p2", 2, 6, 2), ("k", 3, 9, 1)]);
 }

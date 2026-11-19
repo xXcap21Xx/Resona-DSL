@@ -45,7 +45,13 @@ fn es_letra(c: char) -> bool {
 
 impl Lexer {
     pub fn new(src: &str) -> Self {
-        Self { chars: src.chars().collect(), i: 0, line: 1, col: 1, simbolos: TablaSimbolos::default() }
+        Self {
+            chars: src.chars().collect(),
+            i: 0,
+            line: 1,
+            col: 1,
+            simbolos: TablaSimbolos::default(),
+        }
     }
 
     // ---------- utilidades del cursor ----------
@@ -56,7 +62,10 @@ impl Lexer {
     }
 
     fn pos(&self) -> Pos {
-        Pos { line: self.line, col: self.col }
+        Pos {
+            line: self.line,
+            col: self.col,
+        }
     }
 
     /// Consume un carácter y actualiza línea y columna.
@@ -98,7 +107,11 @@ impl Lexer {
     /// contiene ningún `ERROR_LEX`: la fase sintáctica solo recibe tokens válidos.
     pub fn tokenize(&mut self) -> Result<Vec<Token>, Vec<CompileError>> {
         let (tokens, errors) = self.analizar();
-        if errors.is_empty() { Ok(tokens) } else { Err(errors) }
+        if errors.is_empty() {
+            Ok(tokens)
+        } else {
+            Err(errors)
+        }
     }
 
     /// Igual que `tokenize`, pero entrega a la vez los tokens y los errores.
@@ -118,7 +131,11 @@ impl Lexer {
             let inicio = self.i;
             // `let ... else`: si ya no hay caracteres, se emite EOF y se termina.
             let Some(c) = self.advance() else {
-                tokens.push(Token { kind: TokenKind::Eof, lexema: String::new(), pos });
+                tokens.push(Token {
+                    kind: TokenKind::Eof,
+                    lexema: String::new(),
+                    pos,
+                });
                 break;
             };
             // q0 elige el subautómata según el primer carácter (sección 5.1).
@@ -134,11 +151,19 @@ impl Lexer {
                 _ => self.symbol(c, pos),
             };
             match resultado {
-                Ok(kind) => tokens.push(Token { kind, lexema: self.lexema(inicio), pos }),
+                Ok(kind) => tokens.push(Token {
+                    kind,
+                    lexema: self.lexema(inicio),
+                    pos,
+                }),
                 // Se emite ERROR_LEX con lo que se alcanzó a leer, se guarda
                 // el mensaje y se sigue con el siguiente carácter.
                 Err(e) => {
-                    tokens.push(Token { kind: TokenKind::ErrorLex, lexema: self.lexema(inicio), pos });
+                    tokens.push(Token {
+                        kind: TokenKind::ErrorLex,
+                        lexema: self.lexema(inicio),
+                        pos,
+                    });
                     errors.push(e);
                 }
             }
@@ -360,7 +385,11 @@ impl Lexer {
             '.' => TokenKind::Punto,
             // ERROR_LEX: el carácter no inicia ningún patrón.
             otro => {
-                return Err(CompileError::new("léxico", format!("carácter no reconocido {otro:?}"), pos));
+                return Err(CompileError::new(
+                    "léxico",
+                    format!("carácter no reconocido {otro:?}"),
+                    pos,
+                ));
             }
         };
         Ok(kind)

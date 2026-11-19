@@ -32,7 +32,11 @@ impl TablaSimbolos {
                 return;
             }
         }
-        self.simbolos.push(Simbolo { nombre: String::from(nombre), pos, usos: 1 });
+        self.simbolos.push(Simbolo {
+            nombre: String::from(nombre),
+            pos,
+            usos: 1,
+        });
     }
 
     /// Los símbolos en orden de aparición.

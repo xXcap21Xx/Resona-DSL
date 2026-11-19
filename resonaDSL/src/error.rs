@@ -12,7 +12,11 @@ pub struct CompileError {
 
 impl CompileError {
     pub fn new(phase: &'static str, msg: impl Into<String>, pos: Pos) -> Self {
-        Self { phase, msg: msg.into(), pos }
+        Self {
+            phase,
+            msg: msg.into(),
+            pos,
+        }
     }
 
     /// Muestra el error con la línea del código y un `^` bajo la columna.
