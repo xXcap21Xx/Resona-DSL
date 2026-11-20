@@ -233,6 +233,27 @@ fn error_escape_invalido() {
 fn error_numero_fuera_de_rango() {
     assert_eq!(errores("99999999999999999999"), vec![(1, 1)]);
     assert_eq!(errores("1e999"), vec![(1, 1)]);
+    assert_eq!(errores("1.5e400"), vec![(1, 1)]);
+}
+
+/// El ejemplo de la demo debe producir los 8 errores que documenta `errores.md`.
+/// Si se cambia el ejemplo, hay que actualizar esta prueba y el catálogo.
+#[test]
+fn error_ejemplo_lexico_coincide_con_el_catalogo() {
+    let src = include_str!("../ejemplos/error_lexico.res");
+    assert_eq!(
+        errores(src),
+        vec![
+            (3, 17), // '@'
+            (4, 20), // '#'
+            (5, 24), // '&' suelto
+            (5, 50), // cadena sin cerrar
+            (6, 18), // escape inválido
+            (7, 13), // entero demasiado grande
+            (8, 13), // real fuera de rango
+            (9, 21), // '|' suelto
+        ]
+    );
 }
 
 #[test]
