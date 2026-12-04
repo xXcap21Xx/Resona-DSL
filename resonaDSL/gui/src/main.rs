@@ -1,7 +1,7 @@
 //! Interfaz gráfica de Resona.
 //!
-//! Este programa NO contiene lógica de compilador: solo llama al analizador
-//! léxico del paquete `resona` (el mismo que usa la línea de comandos) y
+//! Este programa NO contiene lógica de compilador: solo llama a los analizadores
+//! léxico y sintáctico del paquete `resona` (los mismos que usa la línea de comandos) y
 //! dibuja el resultado. Usa la biblioteca `egui`, de "modo inmediato": la
 //! función `ui` se ejecuta en cada cuadro y vuelve a dibujar toda la ventana
 //! a partir de los datos guardados en `ResonaApp`.
@@ -17,8 +17,10 @@ use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, RichText, Stroke};
 
+use resona::ast::Arbol;
 use resona::error::CompileError;
 use resona::lexer::Lexer;
+use resona::parser::Parser;
 use resona::simbolos::Simbolo;
 use resona::token::{Pos, Token, TokenKind};
 
@@ -33,30 +35,54 @@ const EJEMPLOS: &[(&str, &str)] = &[
         include_str!("../../ejemplos/ok_solapes.res"),
     ),
     (
-        "Programa con errores",
+        "Retrocesos del autómata (solo fase léxica)",
+        include_str!("../../ejemplos/lexico_retrocesos.res"),
+    ),
+    (
+        "Programa con errores léxicos",
         include_str!("../../ejemplos/error_lexico.res"),
+    ),
+    (
+        "Programa con errores sintácticos",
+        include_str!("../../ejemplos/error_sintactico.res"),
     ),
 ];
 
 // ---------- datos ----------
 
-/// Resultado de la fase léxica para el texto actual del editor.
+/// Resultado de compilar el texto del editor (fases léxica y sintáctica).
 struct Analisis {
     tokens: Vec<Token>,
+    /// Errores de la fase léxica o, si no hubo, de la sintáctica.
     errores: Vec<CompileError>,
     simbolos: Vec<Simbolo>,
+    /// Árbol sintáctico. `None` si alguna de las dos fases tuvo errores.
+    arbol: Option<Arbol>,
     /// Copia del código tal como estaba al compilar. Las posiciones de los
     /// errores se refieren a este texto, no al que hay ahora en el editor.
     codigo: String,
 }
 
 fn analizar(codigo: &str) -> Analisis {
+    // Fase 1: análisis léxico
     let mut lexer = Lexer::new(codigo);
-    let (tokens, errores) = lexer.analizar();
+    let (tokens, mut errores) = lexer.analizar();
+
+    // Fase 2: análisis sintáctico, solo si no hubo errores léxicos
+    // (igual que en la línea de comandos).
+    let mut arbol = None;
+    if errores.is_empty() {
+        match Parser::new(tokens.clone()).parse() {
+            Ok(sistema) => arbol = Some(sistema.arbol()),
+            Err(errs) => errores = errs,
+        }
+    }
+
     Analisis {
         tokens,
         errores,
         simbolos: lexer.simbolos.lista().to_vec(),
+        arbol,
         codigo: String::from(codigo),
     }
 }
@@ -65,6 +91,7 @@ fn analizar(codigo: &str) -> Analisis {
 enum Pestana {
     Tokens,
     Simbolos,
+    Arbol,
     Errores,
 }
 
@@ -105,7 +132,7 @@ impl ResonaApp {
         self.desactualizado = false;
     }
 
-    /// Corre el análisis léxico sobre el texto actual del editor.
+    /// Corre los análisis léxico y sintáctico sobre el texto actual del editor.
     fn compilar(&mut self) {
         let analisis = analizar(&self.codigo);
         if !analisis.errores.is_empty() {
@@ -245,9 +272,11 @@ fn pintar_hueco(job: &mut LayoutJob, hueco: &str, fuente: &FontId, mostrar_error
 ///
 /// Esto solo da color mientras se escribe (como cualquier editor de código);
 /// los resultados del análisis —tablas y errores— esperan al botón "Compilar".
-/// Por eso los errores léxicos solo se marcan si `mostrar_errores` es `true`,
+/// Por eso los errores solo se marcan si `mostrar_errores` es `true`,
 /// es decir, si ya se compiló y el código no ha cambiado desde entonces.
-fn resaltar(codigo: &str, fuente: &FontId, mostrar_errores: bool) -> LayoutJob {
+/// Se marcan los `ERROR_LEX` y los tokens donde hubo un error sintáctico
+/// (`errores_sint`: sus posiciones).
+fn resaltar(codigo: &str, fuente: &FontId, mostrar_errores: bool, errores_sint: &[Pos]) -> LayoutJob {
     let (tokens, _) = Lexer::new(codigo).analizar();
     let inicios = inicios_de_linea(codigo);
     let mut job = LayoutJob::default();
@@ -259,7 +288,7 @@ fn resaltar(codigo: &str, fuente: &FontId, mostrar_errores: bool) -> LayoutJob {
         let inicio = byte_de(codigo, &inicios, token.pos);
         let fin = inicio + token.lexema.len();
         pintar_hueco(&mut job, &codigo[cursor..inicio], fuente, mostrar_errores);
-        let formato = if token.kind == TokenKind::ErrorLex {
+        let formato = if token.kind == TokenKind::ErrorLex || errores_sint.contains(&token.pos) {
             formato_error(fuente, mostrar_errores)
         } else {
             TextFormat {
@@ -349,8 +378,18 @@ impl ResonaApp {
         let fuente_editor = fuente.clone();
         // Los errores se marcan solo si ya se compiló y el código no ha cambiado.
         let mostrar_errores = self.analisis.is_some() && !self.desactualizado;
+        // Posiciones de los errores sintácticos de la última compilación.
+        let errores_sint: Vec<Pos> = match &self.analisis {
+            Some(a) => a
+                .errores
+                .iter()
+                .filter(|e| e.phase == "sintáctico")
+                .map(|e| e.pos)
+                .collect(),
+            None => Vec::new(),
+        };
         let mut layouter = |ui: &egui::Ui, texto: &dyn egui::TextBuffer, _ancho: f32| {
-            let job = resaltar(texto.as_str(), &fuente_editor, mostrar_errores);
+            let job = resaltar(texto.as_str(), &fuente_editor, mostrar_errores, &errores_sint);
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
@@ -383,7 +422,7 @@ impl ResonaApp {
         ui.add_space(4.0);
         // `let ... else`: si todavía no se compila, se muestra un aviso y se sale.
         let Some(analisis) = &self.analisis else {
-            ui.weak("Presiona «Compilar» (F5) para ver los tokens, los símbolos y los errores.");
+            ui.weak("Presiona «Compilar» (F5) para ver los tokens, los símbolos, el árbol y los errores.");
             return;
         };
         ui.horizontal(|ui| {
@@ -395,6 +434,7 @@ impl ResonaApp {
                 Pestana::Simbolos,
                 format!("Símbolos ({n_simbolos})"),
             );
+            ui.selectable_value(&mut self.pestana, Pestana::Arbol, "Árbol");
             // El título de la pestaña se pinta de rojo cuando hay errores.
             let n_errores = analisis.errores.len();
             let mut titulo = RichText::new(format!("Errores ({n_errores})"));
@@ -430,9 +470,21 @@ impl ResonaApp {
                             }
                         });
                 }
+                Pestana::Arbol => match &analisis.arbol {
+                    // El mismo dibujo que muestra `resona <archivo> --ast`.
+                    Some(arbol) => {
+                        ui.monospace(arbol.dibujar());
+                    }
+                    None => {
+                        ui.colored_label(
+                            COLOR_ERROR,
+                            "No hay árbol: corrige los errores y vuelve a compilar.",
+                        );
+                    }
+                },
                 Pestana::Errores => {
                     if analisis.errores.is_empty() {
-                        ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos");
+                        ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos ni sintácticos");
                         return;
                     }
                     // Líneas del programa, para mostrar el texto donde ocurrió cada error.
@@ -488,9 +540,12 @@ impl ResonaApp {
         };
         let errores = &analisis.errores;
         if errores.is_empty() {
-            ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos");
+            ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos ni sintácticos");
         } else {
-            ui.colored_label(COLOR_ERROR, format!("{} error(es) léxicos", errores.len()));
+            // Todos los errores son de la misma fase: si hubo léxicos, el
+            // análisis sintáctico no se ejecutó.
+            let fase = errores[0].phase;
+            ui.colored_label(COLOR_ERROR, format!("{} error(es) {fase}s", errores.len()));
         }
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {

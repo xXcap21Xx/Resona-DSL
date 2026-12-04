@@ -1,8 +1,58 @@
 (* Gramática de Resona: fuente de verdad del lenguaje.
 
-   Fase 1 (léxica): definida abajo, tomada de la especificación léxica.
-   Fase 2 (sintáctica): pendiente; aquí irán las reglas de sistema, masa,
-   resorte, amortiguador, si/alerta y simular. *)
+   Fase 1 (léxica): sección "léxico", tomada de la especificación léxica.
+   Fase 2 (sintáctica): sección "sintaxis". Cada regla corresponde a una
+   función de src/parser.rs con el mismo nombre (o casi) y la regla copiada
+   en su comentario. Las palabras entre comillas son tokens de la fase 1;
+   los nombres en MAYÚSCULAS son clases de tokens (ID, ENTERO, ...).
+
+   Notación: { x } = cero o más veces, [ x ] = opcional, ( a | b ) = una de dos. *)
+
+(* ---------- sintaxis ---------- *)
+
+(* Un archivo contiene exactamente un sistema. *)
+programa     = sistema EOF ;
+sistema      = "sistema" ID "{" { elemento } "}" ;
+
+(* Los elementos pueden ir en cualquier orden. *)
+elemento     = masa | resorte | amortiguador | si | simular ;
+
+masa         = "masa" ID "=" expr ";" ;
+resorte      = "resorte" ID conexion "=" expr ";" ;
+amortiguador = "amortiguador" ID conexion "=" expr ";" ;
+conexion     = "entre" nodo "y" nodo ;
+nodo         = "suelo" | ID ;
+
+(* No hay "sino": esa palabra no existe en la especificación léxica. *)
+si           = "si" "(" condicion ")" "{" { accion } "}" ;
+accion       = alerta | si ;
+alerta       = "alerta" CADENA ";" ;
+
+simular      = "simular" expr "paso" expr ";" ;
+
+(* Expresiones: una regla por nivel, de menor a mayor precedencia.
+   Una regla de abajo "se liga más fuerte" que una de arriba. *)
+condicion    = conjuncion { "||" conjuncion } ;          (* asociativa izq. *)
+conjuncion   = negacion { "&&" negacion } ;              (* asociativa izq. *)
+negacion     = "!" negacion | comparacion ;
+comparacion  = expr [ OP_REL expr ] ;                    (* no se encadena: a < b < c es error *)
+expr         = termino { ( "+" | "-" ) termino } ;       (* asociativa izq. *)
+termino      = unario { ( "*" | "/" ) unario } ;         (* asociativa izq. *)
+unario       = "-" unario | potencia ;
+potencia     = primario [ "^" unario ] ;                 (* asociativa der.: -2^2 = -(2^2) *)
+primario     = cantidad | acceso | "(" condicion ")" ;
+acceso       = ID [ "." ID ] ;                           (* p1 o p1.desp *)
+
+(* Un número con su unidad opcional: 500 kg, 2.5e5 N/m, 900 N*s/m, 9.81 m/s^2. *)
+cantidad     = ( ENTERO | REAL ) [ unidad ] ;
+unidad       = factor_u { ( "*" | "/" ) factor_u } ;
+factor_u     = UNIDAD [ "^" ENTERO ] ;
+
+(* Desempate en "unidad" (el único lugar que mira 2 tokens adelante):
+   después de una UNIDAD, un "*" o "/" solo forma parte de la unidad si el
+   token siguiente también es UNIDAD, y un "^" solo si el siguiente es ENTERO.
+   Así "500 kg * 2" es (500 kg) * 2, y "900 N*s/m" es una sola cantidad.
+   En el resto de la gramática basta 1 token de lookahead (LL(1)). *)
 
 (* ---------- léxico ---------- *)
 

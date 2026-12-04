@@ -4,6 +4,7 @@
 //!   resona <archivo.res>            revisa el archivo
 //!   resona <archivo.res> --tokens   muestra la tabla de tokens y la de símbolos
 //!                                   (los lexemas inválidos salen como ERROR_LEX)
+//!   resona <archivo.res> --ast      muestra el árbol sintáctico
 //!
 //! Solo este archivo imprime en pantalla; las fases devuelven resultados.
 
@@ -11,6 +12,7 @@ use std::{env, fs, process};
 
 use resona::error::CompileError;
 use resona::lexer::Lexer;
+use resona::parser::Parser;
 
 /// Imprime todos los errores con su línea de código y termina con código 1.
 /// El tipo de retorno `!` significa que esta función nunca regresa.
@@ -23,7 +25,7 @@ fn fail(errors: &[CompileError], src: &str, path: &str) -> ! {
 }
 
 fn uso(programa: &str) -> ! {
-    eprintln!("uso: {programa} <archivo> [--tokens]");
+    eprintln!("uso: {programa} <archivo> [--tokens | --ast]");
     process::exit(2);
 }
 
@@ -34,7 +36,7 @@ fn main() {
     }
     let path = &args[1];
     let mode = args.get(2).map(String::as_str);
-    if mode.is_some() && mode != Some("--tokens") {
+    if mode.is_some() && mode != Some("--tokens") && mode != Some("--ast") {
         uso(&args[0]);
     }
 
@@ -82,13 +84,27 @@ fn main() {
         return;
     }
 
+    // Si hubo errores léxicos, la fase sintáctica no se ejecuta.
     if !errores.is_empty() {
         fail(&errores, src, path);
     }
+    let n_tokens = tokens.len() - 1; // sin contar EOF
 
+    // Fase 2: análisis sintáctico
+    let sistema = Parser::new(tokens)
+        .parse()
+        .unwrap_or_else(|e| fail(&e, src, path));
+
+    if mode == Some("--ast") {
+        println!("ÁRBOL SINTÁCTICO");
+        print!("{}", sistema.arbol().dibujar());
+        return;
+    }
+
+    println!("Análisis léxico correcto: {n_tokens} tokens.");
     println!(
-        "Análisis léxico correcto: {} tokens y {} identificadores distintos.",
-        tokens.len() - 1, // sin contar EOF
-        lexer.simbolos.lista().len()
+        "Análisis sintáctico correcto: sistema '{}' con {} elementos.",
+        sistema.nombre,
+        sistema.elementos.len()
     );
 }
