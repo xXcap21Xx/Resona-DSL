@@ -208,6 +208,7 @@ fn solape_unidades_contra_identificadores() {
 
 #[test]
 fn error_reporta_todos_los_caracteres_invalidos_con_posicion() {
+    // Dos errores independientes en la misma línea se reportan los dos.
     assert_eq!(errores("masa p1 = 500 @ kg; #"), vec![(1, 15), (1, 21)]);
     assert_eq!(errores("a\n\n  @"), vec![(3, 3)]);
 }
@@ -249,7 +250,7 @@ fn error_ejemplo_lexico_coincide_con_el_catalogo() {
             (3, 17), // '@'
             (4, 20), // '#'
             (5, 24), // '&' suelto
-            (5, 50), // cadena sin cerrar
+            (5, 50), // cadena sin cerrar (misma línea: es otro error, no cascada)
             (6, 18), // escape inválido
             (7, 13), // entero demasiado grande
             (8, 13), // real fuera de rango
@@ -262,6 +263,40 @@ fn error_ejemplo_lexico_coincide_con_el_catalogo() {
 fn error_letras_fuera_del_alfabeto() {
     // El alfabeto de Resona es ASCII: la ñ no puede formar identificadores.
     assert_eq!(errores("masa año = 1 kg;"), vec![(1, 7)]);
+}
+
+/// Sin cascada léxica: si una sola corrección (una comilla después de
+/// `alerta`, quitar una comilla o completar un `//`) explica varios errores de
+/// una línea, se reporta solo el primero. Los demás errores sí se reportan.
+#[test]
+fn error_lexico_sin_cascada() {
+    // Falta la comilla que abre la cadena: ':' y '\' se leen como código y
+    // la comilla de cierre abre otra cadena sin cerrar. Una sola comilla
+    // después de `alerta` lo arregla todo: un solo error, con una pista.
+    let src = r#"alerta hora: 10:30 a\\b";
+masa p @ 1;"#;
+    let errs = Lexer::new(src).tokenize().unwrap_err();
+    assert_eq!(errores(src), vec![(1, 12), (2, 8)]);
+    assert!(errs[0].msg.contains("comilla"), "{}", errs[0].msg);
+    // Los demás lexemas inválidos siguen en la tabla de tokens.
+    let (tokens, reportados) = con_errores(src);
+    assert!(tokens.iter().filter(|(k, _)| *k == ErrorLex).count() > reportados);
+    // Si a un comentario le falta una `/`, cada acento sería otro error.
+    let errs = Lexer::new("masa p = 1 kg; / número de pisos: él\n")
+        .tokenize()
+        .unwrap_err();
+    assert_eq!(errs.len(), 1);
+    assert!(errs[0].msg.contains("'//'"), "{}", errs[0].msg);
+    // Una comilla que sobra en medio de la cadena la corta en dos.
+    assert_eq!(errores(r#"alerta "tab: " barra: c:\\d";"#).len(), 1);
+    // Una cadena partida con un Enter: su resto, en la línea siguiente hasta
+    // la comilla, no da errores propios; lo que sigue después sí se analiza.
+    assert_eq!(errores("alerta \"a:\nb:\\c\"; @"), vec![(1, 8), (2, 8)]);
+    assert_eq!(errores("alerta \"a:\nb:\\c\"; \"x\\q\""), vec![(1, 8), (2, 10)]);
+    // Errores que no vienen de la misma equivocación se reportan todos,
+    // aunque estén en la misma línea.
+    assert_eq!(errores("masa p = 5 @ kg & 1e999;").len(), 3);
+    assert_eq!(errores("si (a & b) { alerta \"x; }").len(), 2);
 }
 
 /// Tokens (clase, lexema) que entrega `analizar`, sin el EOF, y cuántos errores hubo.
@@ -545,6 +580,74 @@ fn error_falta_punto_y_coma_se_marca_en_la_linea_anterior() {
 #[test]
 fn error_propiedad_incompleta() {
     assert_eq!(errores_sint("sistema S { si (p1. > 1) { } }"), vec![(1, 21)]);
+}
+
+/// La otra cara de "sin cascada": evitarla no debe esconder errores reales.
+/// Cada programa tiene DOS equivocaciones independientes (varias en la misma
+/// línea) y deben reportarse las dos.
+#[test]
+fn error_varios_errores_reales_se_reportan_todos() {
+    let casos = [
+        // dos sentencias en una línea, cada una con su error
+        (
+            "sistema S {\n  masa a = ; masa b 2 kg;\n}\n",
+            vec![(2, 12), (2, 21)],
+        ),
+        // falta el `;` entre dos sentencias y la segunda tiene otro error
+        (
+            "sistema S {\n  masa p = 5 kg resorte k entre p y = 1 N/m;\n}\n",
+            vec![(2, 16), (2, 37)],
+        ),
+        // cabecera del `si` rota y error dentro de su bloque
+        (
+            "sistema S {\n  si (a.desp > ) { alerta 5; }\n}\n",
+            vec![(2, 16), (2, 27)],
+        ),
+        // falta la palabra `si`; su bloque se revisa igual
+        (
+            "sistema S {\n  (a.desp > 1) { alerta \"x\" alerta \"y\"; }\n}\n",
+            vec![(2, 3), (2, 28)],
+        ),
+        // cabecera del sistema rota: el resto del archivo se revisa igual
+        ("sistema && {\n  masa p = ;\n}\n", vec![(1, 9), (2, 12)]),
+    ];
+    for (src, esperado) in casos {
+        assert_eq!(errores_sint(src), esperado, "en:\n{src}");
+    }
+}
+
+/// Sin errores en cascada: a un programa válido se le mete UNA equivocación
+/// y debe salir exactamente UN error. Cada caso es una cascada que el parser
+/// reportaba antes (ver la regla "sin cascada" en `errores.md`).
+#[test]
+fn error_una_equivocacion_da_un_solo_error() {
+    let base = "sistema S {\n  masa p1 = 500 kg;\n  si (p1.desp > 1 m) {\n    alerta \"a\";\n  }\n  simular 10 s paso 0.01 s;\n}\n";
+    assert_eq!(errores_sint(base), vec![], "el programa base debe ser válido");
+    let casos = [
+        // palabra o signo de más a media sentencia
+        ("= 500 kg", "= si 500 kg"),
+        ("= 500 kg", "= simular 500 kg"),
+        ("= 500 kg", "= ; 500 kg"),
+        ("= 500 kg", "= } 500 kg"),
+        ("= 500 kg", "= 500 kg {"),
+        // cabecera del `si` rota
+        ("(p1.desp", "(p1 masa .desp"),
+        ("1 m) {", "1 m) masa {"),
+        ("1 m) {", "1 m) ; {"),
+        ("1 m) {", "1 m)"),
+        ("1 m) {", "1 m } {"),
+        // cuerpo del `si` roto
+        ("m) {\n", "m) { {\n"),
+        ("\"a\";", "\"a\" {"),
+        ("    alerta", "    masa alerta"),
+        // el archivo se corta a media sentencia
+        ("paso 0.01 s;\n}\n", "paso"),
+    ];
+    for (viejo, nuevo) in casos {
+        let src = base.replacen(viejo, nuevo, 1);
+        assert_ne!(src, base, "el caso '{nuevo}' no cambió el programa");
+        assert_eq!(errores_sint(&src).len(), 1, "cascada con '{nuevo}':\n{src}");
+    }
 }
 
 /// Sin cascada: al faltar la `{`, el parser se recupera en `alerta`; esa

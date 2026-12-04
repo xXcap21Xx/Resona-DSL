@@ -24,9 +24,32 @@ error léxico: '&' suelto no es un operador; ¿quisiste escribir '&&'?
 
 Reglas de la fase léxica:
 
-- **No se detiene en el primer error**: reporta todos los del archivo.
-- Por cada lexema inválido emite un token `ERROR_LEX` con el texto culpable (se ve en la tabla de tokens) y
-  guarda el mensaje en la lista de errores. Hay **exactamente un `ERROR_LEX` por error**.
+- **No se detiene en el primer error**: reporta todos los errores del archivo, aunque haya varios en la misma
+  línea (la línea 5 de `ejemplos/error_lexico.res` tiene dos).
+- Por cada lexema inválido emite un token `ERROR_LEX` con el texto culpable (se ve en la tabla de tokens). Cada
+  error reportado tiene su `ERROR_LEX`; un `ERROR_LEX` que es cascada de otro sale en la tabla, pero sin mensaje.
+- **Sin errores en cascada** (en `Lexer::quitar_cascadas`). Un error en cascada es uno que solo aparece como
+  consecuencia de otro. En el léxico pasa cuando una sola equivocación con comillas, `//` o `&&` desacomoda el resto
+  de la línea: si falta la comilla que abre `"hora: 10:30"`, el texto se lee como código y cada `:` da su propio
+  error; si a un comentario le falta una `/`, cada acento del comentario da otro.
+  1. **Corrección única.** En cada línea con dos o más errores se prueban cambios de **un solo lugar** (ver
+     `mejor_correccion`): quitar un carácter cualquiera; poner una comilla justo después de `alerta` (el único lugar
+     donde van cadenas); completar un `&&`, un `||` o un `//`; o poner `//` si la línea es la continuación de un
+     comentario partido con un Enter (solo si sus errores son de texto: acentos, `ñ`, `:`). Si un cambio hace
+     desaparecer dos o más errores sin crear otros, todos venían de la misma equivocación: se reporta el primero,
+     con una pista entre paréntesis (por ejemplo `(parece que falta o sobra una comilla '"' en esta línea)`), y los
+     demás se descartan. Los errores que el cambio no explica son independientes y se reportan todos.
+  2. **Cadena partida.** Si una cadena se quedó sin cerrar porque alguien la partió con un Enter, su resto queda en
+     la línea siguiente hasta una comilla que la cierra (la línea siguiente tiene un número impar de comillas). Ese
+     resto sale como un `ERROR_LEX` sin mensaje (ver `Lexer::resto_de_cadena`) y lo que viene después de la comilla
+     se analiza normalmente, así que sus errores sí se reportan.
+  3. **Cómo se midió.** Con dos pruebas, para no cambiar un problema por otro:
+     - **Sin cascadas:** a dos programas válidos se les cambió **un solo carácter** (borrarlo, insertar uno o
+       reemplazarlo) en todas las posiciones: 8 882 casos con error léxico. Sin estas reglas, el 7.9 % daba más de
+       un error; con ellas, 12 casos (0.14 %), casi todos un `&&` o un comentario partidos en dos líneas.
+     - **Sin perder errores reales:** a 10 000 líneas se les cambiaron **dos caracteres** separados. El filtro de
+       cascadas solo junta dos errores reales en 13 casos (0.13 %), dos equivocaciones pegadas junto a `alerta` que
+       de verdad no se pueden distinguir de una sola.
 - Si hubo algún error, la fase sintáctica no se ejecuta.
 - El programa termina con código de salida `1` cuando hay errores de compilación.
 
@@ -85,13 +108,56 @@ Reglas de la fase sintáctica:
 - **Modo pánico**: al encontrar un error se guarda, se descartan tokens hasta un punto seguro y se sigue
   analizando, para reportar todos los errores del archivo. Los puntos seguros son: después de un `;`, antes de una
   palabra que inicia sentencia (`masa`, `resorte`, `amortiguador`, `si`, `simular`, `alerta`), antes de una `}`, y
-  después de un bloque `{ ... }` completo (se salta entero, contando las llaves anidadas).
+  después del bloque `{ ... }` de un `si` cuya cabecera se rompió (se salta entero, contando las llaves anidadas).
 - El token culpable **no** se consume, para que el `^` apunte a él. La excepción es el `;` que falta (error 5).
-- **Sin cascada**: si un error cae en el mismo token que el anterior, no se reporta, porque es consecuencia de
-  aquel. Ejemplo: en `si (x > 1) alerta "a";` falta la `{`; el parser se recupera justo en `alerta` y, sin esta
-  regla, la reportaría otra vez como "fuera de un `si`". Lo mismo pasa si el archivo se corta a media sentencia: solo
-  se reporta el error de esa sentencia, no también la `}` que le falta al sistema en el mismo lugar.
 - Si hubo errores, no se construye el árbol sintáctico.
+
+### Sin errores en cascada
+
+Un **error en cascada** es un error falso que aparece solo como consecuencia de otro: el programador se equivocó
+una vez y el compilador reporta dos o más errores. El parser los evita con estas reglas (en `Parser::reportar`,
+`Parser::recuperar`, `Parser::sincronizar` y `Parser::programa`):
+
+1. **Mismo lugar.** Si un error cae en el mismo token que el anterior, no se reporta. Ejemplo: en
+   `si (x > 1) alerta "a";` falta la `{`; el parser se recupera justo en `alerta` y la reportaría otra vez como
+   "fuera de un `si`". También cubre un archivo que se corta a media sentencia: no se reporta además la `}` que le
+   falta al sistema en el mismo lugar.
+2. **Pedazo sobrante.** Después de un error, el análisis se reanuda en algún token. Si ese token es el mismo que
+   causó el error, o el que va justo después a media línea, lo que sigue es el **resto de la sentencia rota**, no una
+   sentencia nueva: sus errores no se reportan hasta que esa sentencia termina. Ejemplo: en `masa p1 = si 500 kg;`
+   sobra el `si`; sin esta regla el parser lo tomaría como una sentencia nueva y reportaría también "se esperaba '('
+   después de 'si'". En cuanto empieza otra sentencia de verdad, aunque sea **en la misma línea**
+   (`masa a = ; masa b 2 kg;`), sus errores sí se reportan.
+3. **Falta el `;` o sobra una palabra.** En `masa p1 = 500 masa kg;` y en `masa p = 5 kg resorte k entre p y = 1;`
+   pasa lo mismo: después de una expresión completa viene una palabra a media línea. Puede sobrar la palabra o faltar
+   el `;` entre dos sentencias. Un pedazo sobrante falla **de inmediato** (`masa kg`), así que solo se ignoran los
+   errores de sus dos primeros tokens; si empieza bien (`resorte k entre p y ...`), era una sentencia de verdad y su
+   error de más adelante sí se reporta.
+4. **Cabeceras rotas.** Si la cabecera de `sistema` o de un `si` está mal (`sistema && {`, `si (a > ) {`), el error
+   se reporta y el parser busca la `{` del bloque para **analizar el cuerpo de todas formas**: sus errores son
+   independientes. Si un bloque queda huérfano (`(a > 1) { ... }`, sin la palabra `si`), también se analiza como cuerpo
+   de `si`: se reportan sus errores reales, pero su `alerta` no se marca como fuera de lugar.
+5. **Llaves que sobran.** Una `{` de más, como en `alerta "a" { }`, o al inicio de una línea, se descarta sola: tomarla
+   como bloque se comería la `}` del `si` y lo dejaría sin cerrar. Una `{` que sobra antes de la verdadera
+   (`si (p1 { .desp > 1) { alerta ...`) tampoco se confunde: se prefiere la que tiene forma de cuerpo.
+6. **Sistema cerrado antes de tiempo.** Si ya hubo errores y después de la `}` del sistema sobra texto que no es otro
+   `sistema`, es que una llave desbalanceada cerró el sistema antes de tiempo. En vez de reportar "se esperaba el fin
+   del archivo", el parser sigue analizando el resto como parte del sistema, así tampoco pierde los errores
+   verdaderos de más abajo.
+
+**Cómo se midió.** Con dos pruebas, para no cambiar un problema por otro:
+
+- **Sin cascadas:** a programas válidos se les metió **una sola** equivocación (borrar, insertar o cambiar un token)
+  en todas las posiciones posibles: 13 123 programas. Sin estas reglas, el 25.4 % producía más de un error; con
+  ellas, borrar un token produce **siempre un solo error** y quedan 69 casos (0.5 %) con dos. De esos, 52 son una `}`
+  reemplazada por otra palabra (`}` → `sistema`): ahí hay dos problemas reales (falta la `}` y sobra la palabra).
+- **Sin perder errores reales:** a programas válidos se les metieron **dos** equivocaciones en sentencias distintas
+  (1 038 de ellas en la misma línea): 12 000 programas. Solo en 7 (0.06 %) sale un error en vez de dos. Una regla
+  anterior, "ignorar el resto de la línea", perdía el segundo error en el 12.9 % de los casos y en **todos** los de la
+  misma línea; por eso se cambió por las reglas de arriba.
+
+Las pruebas `error_una_equivocacion_da_un_solo_error` y `error_varios_errores_reales_se_reportan_todos` fijan las dos
+cosas.
 
 | # | Mensaje | Causa | Ejemplo | Posición que se reporta |
 |---|---|---|---|---|

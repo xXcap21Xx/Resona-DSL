@@ -50,6 +50,12 @@ pub struct Parser {
     profundidad: usize,
     /// Operadores leídos en la sentencia actual (ver `MAX_OPERADORES`).
     operadores: usize,
+    /// Si se está analizando un **pedazo sobrante** de una sentencia rota
+    /// (ver `recuperar`), el índice de su primer token. Un error en sus dos
+    /// primeros tokens es consecuencia del error anterior y no se reporta.
+    pedazo_sobrante: Option<usize>,
+    /// `true` si la sentencia del último error era un `si` (ver `recuperar`).
+    ultimo_fallo_si: bool,
 }
 
 impl Parser {
@@ -60,6 +66,8 @@ impl Parser {
             errors: Vec::new(),
             profundidad: 0,
             operadores: 0,
+            pedazo_sobrante: None,
+            ultimo_fallo_si: false,
         }
     }
 
@@ -222,41 +230,171 @@ impl Parser {
 
     // ---------- recuperación de errores (modo pánico) ----------
 
-    /// Guarda un error en la lista, salvo que caiga en el mismo lugar que el
-    /// anterior: entonces es una consecuencia de aquel (error en cascada) y
-    /// no se repite. Dos ejemplos:
-    /// - `si (x > 1) alerta "a";`: falta la `{`; el parser se recupera justo
-    ///   en `alerta` y, sin esta regla, la reportaría otra vez como fuera de lugar.
-    /// - un archivo que se corta a media sentencia: el error de la sentencia y
-    ///   la `}` que le falta al sistema caerían los dos en el fin del archivo.
+    /// Guarda un error en la lista, salvo que sea **consecuencia** de un error
+    /// anterior (error en cascada). Se considera cascada si:
+    ///
+    /// 1. Cae en el mismo lugar que el error anterior. Ejemplos: en
+    ///    `si (x > 1) alerta "a";` falta la `{`, el parser se recupera justo en
+    ///    `alerta` y la reportaría otra vez como fuera de lugar; o un archivo
+    ///    que se corta a media sentencia, donde ese error y la `}` que le falta
+    ///    al sistema caerían los dos en el fin del archivo.
+    /// 2. Cae dentro de un **pedazo sobrante** de una sentencia rota
+    ///    (`pedazo_sobrante`, ver `recuperar`). Ejemplo: en
+    ///    `masa p1 = si 500 kg;` sobra el `si`; el parser se recupera en él
+    ///    como si fuera una sentencia nueva y reportaría "falta '('" en el
+    ///    `500`. En cuanto empieza otra sentencia de verdad (aunque sea en la
+    ///    misma línea), sus errores sí se reportan.
     fn reportar(&mut self, error: CompileError) {
-        let repetido = self
+        let mismo_lugar = self
             .errors
             .last()
             .is_some_and(|anterior| anterior.pos == error.pos);
-        if !repetido {
+        let en_pedazo = self.pedazo_sobrante.is_some_and(|limite| {
+            let limite = self.tokens[limite.min(self.tokens.len() - 1)].pos;
+            (error.pos.line, error.pos.col) <= (limite.line, limite.col)
+        });
+        if !mismo_lugar && !en_pedazo {
             self.errors.push(error);
         }
+    }
+
+    /// Anota si lo que empieza en el token actual es un pedazo sobrante.
+    /// Si `completo`, lo es todo hasta que termine (o falle) esa sentencia;
+    /// si no, solo sus dos primeros tokens (ver `sentencia_completa`).
+    fn marcar_pedazo(&mut self, es_pedazo: bool, completo: bool) {
+        let limite = if completo { usize::MAX } else { self.i + 1 };
+        self.pedazo_sobrante = es_pedazo.then_some(limite);
     }
 
     /// Guarda el error y salta hasta un punto seguro para seguir analizando.
     /// `inicio` es el índice donde empezó la sentencia que falló: si no se
     /// consumió nada, se descarta un token para no quedarse en un ciclo infinito.
-    fn recuperar(&mut self, error: CompileError, inicio: usize) {
+    ///
+    /// Al terminar decide si lo que sigue es una sentencia nueva de verdad o
+    /// un **pedazo sobrante** de la sentencia rota (`pedazo_sobrante`). Es un
+    /// pedazo sobrante si el análisis se reanudó:
+    /// - en el mismo token que causó el error (`masa p1 = si 500 kg;`: el `si`
+    ///   sobra, no inicia nada), o
+    /// - a media línea, justo después del token del error, en algo que no
+    ///   inicia sentencia (`masa p = ; 5 kg;`: el `;` sobra y `5 kg;` es el
+    ///   resto de la masa), o
+    /// - a media línea y sin un `;`, `{` o `}` antes, que es donde empiezan las
+    ///   sentencias.
+    ///
+    /// Si se reanudó al inicio de una línea, o a media línea en una sentencia
+    /// que empieza después de un `;` (como `masa b 2 kg;` en
+    /// `masa a = ; masa b 2 kg;`), es una sentencia nueva y sus errores sí se
+    /// reportan.
+    ///
+    /// `en_bloque_si` dice si el error ocurrió dentro del cuerpo de un `si`.
+    fn recuperar(&mut self, error: CompileError, inicio: usize, en_bloque_si: bool) {
+        let pos_error = error.pos;
         self.reportar(error);
         if self.i == inicio {
-            self.advance();
+            // No se consumió nada: hay que descartar algo para avanzar.
+            // Una `{` suelta en el nivel del sistema es el cuerpo de un `si`
+            // cuya cabecera se rompió (`si (...) ; { alerta ...; }`): se
+            // descarta el bloque entero para no dejar su contenido suelto.
+            // Dentro de un `si`, en cambio, una `{` siempre sobra
+            // (`{ { alerta ...; }`): se descarta sola, porque saltar "su
+            // bloque" se comería la `}` del `si`.
+            // Al inicio de una línea, en cambio, una `{` no viene después de
+            // ninguna cabecera: sobra y se descarta sola.
+            if !en_bloque_si && self.check(&TokenKind::LlaveA) && self.abre_bloque() && !self.empieza_linea()
+            {
+                self.bloque_huerfano();
+            } else {
+                self.advance();
+            }
         }
-        self.sincronizar();
+        // ¿Falló un `si`? También cuenta si esta sentencia era un pedazo
+        // sobrante que venía de un `si` roto: en `si (...) masa {` falla el
+        // `si`, se reanuda en `masa`, falla la `masa`... y la `{` sigue siendo
+        // el cuerpo de aquel `si`.
+        let fallo_un_si = self.tokens[inicio].kind == TokenKind::PrSi
+            || (self.pedazo_sobrante.is_some() && self.ultimo_fallo_si);
+        self.ultimo_fallo_si = fallo_un_si;
+        self.sincronizar(fallo_un_si);
+
+        // Índice del token donde ocurrió el error.
+        let i_error = self.tokens[..=self.i].iter().rposition(|t| t.pos == pos_error);
+        let mismo_token = self.current().pos == pos_error;
+        let justo_despues = i_error.is_some_and(|k| self.i == k + 1) && !inicia_sentencia(self.peek());
+        let a_media_linea = !self.empieza_linea();
+        if mismo_token || (a_media_linea && justo_despues) {
+            // Seguro es el resto de la sentencia rota.
+            self.marcar_pedazo(true, true);
+        } else {
+            // A media línea sin `;` antes: puede sobrar una palabra o faltar
+            // el `;` entre dos sentencias (`masa p = 5 kg resorte k ...`).
+            // Como en `sentencia_completa`, solo cuenta si falla de inmediato.
+            self.marcar_pedazo(a_media_linea && !self.despues_de_fin_de_sentencia(), false);
+        }
+    }
+
+    /// Se llama después de una sentencia que se analizó **sin error**, para
+    /// saber si lo que sigue es una sentencia nueva de verdad.
+    ///
+    /// Si la sentencia terminó justo en el token del último error, lo que
+    /// sigue en esa línea es un pedazo sobrante completo: en `si ( } a > 1) {`
+    /// la `}` que sobra provoca el error y además cierra el bloque; `a > 1) {`
+    /// es el resto de la condición, no una sentencia nueva.
+    ///
+    /// Si no terminó en `;` o `}` (le faltaba el `;`) y lo que sigue está en
+    /// la misma línea, hay dos posibilidades: que sobre una palabra
+    /// (`masa p1 = 500 masa kg;`) o que de verdad falte el `;` entre dos
+    /// sentencias (`masa p = 5 kg resorte k entre ...`). Un pedazo sobrante
+    /// falla de inmediato, así que solo se ignoran los errores de sus dos
+    /// primeros tokens; si empieza bien, era una sentencia de verdad.
+    fn sentencia_completa(&mut self) {
+        let termino_en_el_error = self.i > 0
+            && self
+                .errors
+                .last()
+                .is_some_and(|e| e.pos == self.tokens[self.i - 1].pos);
+        let a_media_linea = !self.empieza_linea();
+        if a_media_linea && termino_en_el_error {
+            self.marcar_pedazo(true, true);
+        } else {
+            self.marcar_pedazo(a_media_linea && !self.despues_de_fin_de_sentencia(), false);
+        }
+    }
+
+    /// ¿El token anterior al actual es `;`, `{` o `}`? Ahí es donde empiezan
+    /// las sentencias.
+    fn despues_de_fin_de_sentencia(&self) -> bool {
+        self.i > 0
+            && matches!(
+                self.tokens[self.i - 1].kind,
+                TokenKind::PuntoComa | TokenKind::LlaveA | TokenKind::LlaveC
+            )
+    }
+
+    /// ¿El token anterior al actual es `)`?
+    fn despues_de_parentesis(&self) -> bool {
+        self.i > 0 && self.tokens[self.i - 1].kind == TokenKind::ParC
+    }
+
+    /// ¿El token actual es el primero de su línea?
+    fn empieza_linea(&self) -> bool {
+        self.i == 0 || self.tokens[self.i - 1].pos.line < self.current().pos.line
     }
 
     /// Descarta tokens hasta un punto seguro:
     /// - después de un `;` (terminó la sentencia rota);
     /// - antes de una palabra que inicia sentencia (`masa`, `si`, ...);
     /// - antes de una `}` (la cierra el bloque que la espera);
-    /// - después de un bloque `{ ... }` completo, que se salta entero para
-    ///   no confundir sus llaves con las del bloque de afuera.
-    fn sincronizar(&mut self) {
+    /// - después del bloque `{ ... }` de un `si` cuya cabecera se rompió
+    ///   (`si (> 1) { alerta "a"; }`): se salta entero para no confundir
+    ///   sus llaves con las del bloque de afuera.
+    ///
+    /// Una `{` solo se salta como bloque si tiene forma de bloque (ver
+    /// `abre_bloque`) y además es el cuerpo de un `si`: la sentencia que falló
+    /// es un `si` (`fallo_un_si`), o la llave va justo después de `)`, como
+    /// al final de la cabecera `si (...)`. Si no, es una `{` que sobra
+    /// (`alerta "a" { }`) y se descarta sola: saltar "su bloque" se comería la
+    /// `}` que cierra el bloque de afuera.
+    fn sincronizar(&mut self, fallo_un_si: bool) {
         loop {
             match self.peek() {
                 TokenKind::Eof | TokenKind::LlaveC => return,
@@ -265,8 +403,8 @@ impl Parser {
                     self.advance();
                     return;
                 }
-                TokenKind::LlaveA => {
-                    self.saltar_bloque();
+                TokenKind::LlaveA if self.abre_bloque() && (fallo_un_si || self.despues_de_parentesis()) => {
+                    self.bloque_huerfano();
                     return;
                 }
                 _ => {
@@ -274,6 +412,17 @@ impl Parser {
                 }
             }
         }
+    }
+
+    /// ¿La `{` actual abre de verdad un bloque? En Resona un bloque dentro
+    /// del sistema solo es el de un `si`, y después de su `{` solo puede
+    /// venir `alerta`, otro `si` o la `}` de un bloque vacío. Una `{` seguida
+    /// de cualquier otra cosa (`{ ||`, `{ ;`, `{ "texto"`) es una llave de más.
+    fn abre_bloque(&self) -> bool {
+        matches!(
+            self.peek2(),
+            TokenKind::PrAlerta | TokenKind::PrSi | TokenKind::LlaveC
+        )
     }
 
     /// Salta un bloque `{ ... }` completo, contando las llaves anidadas.
@@ -310,7 +459,37 @@ impl Parser {
 
     /// programa = sistema EOF
     fn programa(&mut self) -> PResult<Sistema> {
-        let sistema = self.sistema()?;
+        let mut sistema = self.sistema()?;
+
+        // Si ya hubo errores y sobra texto que no es otro `sistema`, lo más
+        // probable es que una llave desbalanceada (por ejemplo, un `si` sin
+        // su `{`) haya cerrado el sistema antes de tiempo. En vez de reportar
+        // "se esperaba el fin del archivo" (un error en cascada), se sigue
+        // analizando el resto como parte del sistema, para no perder los
+        // errores verdaderos que haya más abajo. Las `}` sueltas se saltan, y
+        // también los bloques `{ ... }` huérfanos (el cuerpo de un `si` cuya
+        // cabecera se rompió), para no reportar su `alerta` como fuera de lugar.
+        if !self.errors.is_empty() && !self.check(&TokenKind::PrSistema) {
+            while !self.check(&TokenKind::Eof) {
+                if self.check(&TokenKind::LlaveC) {
+                    self.advance();
+                    continue;
+                }
+                if self.check(&TokenKind::LlaveA) {
+                    self.bloque_huerfano();
+                    continue;
+                }
+                let inicio = self.i;
+                match self.elemento() {
+                    Ok(e) => {
+                        sistema.elementos.push(e);
+                        self.sentencia_completa();
+                    }
+                    Err(e) => self.recuperar(e, inicio, false),
+                }
+            }
+        }
+
         if !self.check(&TokenKind::Eof) {
             return Err(self.error_esperaba("el fin del archivo (solo puede haber un sistema por archivo)"));
         }
@@ -326,23 +505,96 @@ impl Parser {
             )));
         }
         let pos = self.advance().pos;
-        let nombre = self.expect_id("el nombre del sistema después de 'sistema'")?;
-        let llave = self.expect(TokenKind::LlaveA, "'{' para abrir el sistema")?;
+        // Si la cabecera está mal (`sistema {`, `sistema && {`, `sistema S`
+        // sin `{`), se reporta y se sigue con los elementos de todas formas:
+        // detenerse aquí escondería todos los errores del resto del archivo.
+        let (nombre, llave_pos) = match self.cabecera_sistema() {
+            Ok(cabecera) => cabecera,
+            Err(e) => {
+                let pos_error = e.pos;
+                self.reportar(e);
+                (String::from("?"), self.saltar_a_llave_de_cabecera(pos_error))
+            }
+        };
 
         let mut elementos = Vec::new();
         while !self.check(&TokenKind::LlaveC) && !self.check(&TokenKind::Eof) {
             let inicio = self.i;
             match self.elemento() {
-                Ok(e) => elementos.push(e),
-                Err(e) => self.recuperar(e, inicio),
+                Ok(e) => {
+                    elementos.push(e);
+                    self.sentencia_completa();
+                }
+                Err(e) => self.recuperar(e, inicio, false),
             }
         }
-        self.cerrar_bloque(&format!("el sistema '{nombre}'"), llave.pos)?;
+        self.cerrar_bloque(&format!("el sistema '{nombre}'"), llave_pos)?;
         Ok(Sistema {
             nombre,
             elementos,
             pos,
         })
+    }
+
+    /// La parte `ID "{"` de la regla `sistema`. Devuelve el nombre y la
+    /// posición de la `{`.
+    fn cabecera_sistema(&mut self) -> PResult<(String, Pos)> {
+        let nombre = self.expect_id("el nombre del sistema después de 'sistema'")?;
+        let llave = self.expect(TokenKind::LlaveA, "'{' para abrir el sistema")?;
+        Ok((nombre, llave.pos))
+    }
+
+    /// Recuperación de una cabecera rota (de `sistema` o de `si`): si en lo
+    /// que queda de la cabecera hay una `{`, se descarta lo anterior y se
+    /// consume la llave; devuelve su posición. Si no la hay, no se mueve y
+    /// devuelve `None`. La búsqueda se detiene en `;`, `}`, en el fin del
+    /// archivo y, si se da `linea`, al pasar a una línea posterior.
+    ///
+    /// Si hay varias `{`, se prefiere la que tiene forma de cuerpo (después
+    /// viene `alerta`, `si` o `}`): en `si (p1 { .desp > 1) { alerta "a"; }`
+    /// la primera `{` sobra y la del bloque es la segunda. Si ninguna tiene
+    /// esa forma, se toma la última.
+    fn buscar_llave_de_cabecera(&mut self, linea: Option<u32>) -> Option<Pos> {
+        let mut j = self.i;
+        let mut ultima = None;
+        loop {
+            let tok = &self.tokens[j];
+            match tok.kind {
+                TokenKind::LlaveA => {
+                    let siguiente = &self.tokens[j + 1].kind;
+                    if matches!(
+                        siguiente,
+                        TokenKind::PrAlerta | TokenKind::PrSi | TokenKind::LlaveC
+                    ) {
+                        ultima = Some(j);
+                        break;
+                    }
+                    ultima = Some(j);
+                    j += 1;
+                }
+                TokenKind::PuntoComa | TokenKind::LlaveC | TokenKind::Eof => break,
+                _ if linea.is_some_and(|l| tok.pos.line > l) => break,
+                _ => j += 1,
+            }
+        }
+        self.i = ultima?;
+        Some(self.advance().pos)
+    }
+
+    /// Para la cabecera del sistema: busca su `{` en la misma línea y, si no
+    /// está, descarta hasta la primera sentencia. Devuelve la posición de la
+    /// llave o, si falta, la del token actual.
+    fn saltar_a_llave_de_cabecera(&mut self, pos_error: Pos) -> Pos {
+        if let Some(pos) = self.buscar_llave_de_cabecera(Some(pos_error.line)) {
+            return pos;
+        }
+        while !self.check(&TokenKind::Eof) && !inicia_sentencia(self.peek()) {
+            self.advance();
+        }
+        // Una palabra en la misma línea de la cabecera (`sistema S si`) sobra
+        // dentro de ella: lo que empieza ahí es un pedazo sobrante.
+        self.marcar_pedazo(self.current().pos.line == pos_error.line, true);
+        self.current().pos
     }
 
     /// elemento = masa | resorte | amortiguador | si | simular
@@ -437,11 +689,46 @@ impl Parser {
     /// si = "si" "(" condicion ")" "{" { accion } "}"
     fn si(&mut self) -> PResult<Si> {
         let pos = self.advance().pos; // "si"
-        self.expect(TokenKind::ParA, "'(' después de 'si'")?;
-        let condicion = self.condicion()?;
-        self.expect(TokenKind::ParC, "')' para cerrar la condición")?;
-        let llave = self.expect(TokenKind::LlaveA, "'{' para abrir el bloque del 'si'")?;
+        let (condicion, llave_pos) = match self.cabecera_si() {
+            Ok(cabecera) => cabecera,
+            Err(e) => {
+                // La cabecera está mal (`si (a > ) {`, `si (a < b < c) {`).
+                // Si más adelante viene la `{` del bloque, se reporta el
+                // error y se analiza el cuerpo de todas formas: sus errores
+                // son independientes y saltarlo los escondería. Si no viene,
+                // el error sube y `recuperar` se encarga.
+                let inicio = self.i;
+                match self.buscar_llave_de_cabecera(None) {
+                    Some(llave) => {
+                        self.reportar(e);
+                        // La condición no se pudo leer; se pone un valor de
+                        // relleno (con errores no se entrega el árbol).
+                        let relleno = Expr::Numero {
+                            valor: 0.0,
+                            unidad: Vec::new(),
+                            pos,
+                        };
+                        (relleno, llave)
+                    }
+                    _ => {
+                        self.i = inicio;
+                        return Err(e);
+                    }
+                }
+            }
+        };
 
+        let acciones = self.cuerpo_si(llave_pos)?;
+        Ok(Si {
+            condicion,
+            acciones,
+            pos,
+        })
+    }
+
+    /// La parte `{ accion } "}"` de la regla `si` (la `{` ya se consumió en
+    /// `llave_pos`).
+    fn cuerpo_si(&mut self, llave_pos: Pos) -> PResult<Vec<Accion>> {
         let mut acciones = Vec::new();
         // Un elemento del sistema (`masa`, `resorte`, ...) no puede ir dentro
         // de un `si`: si aparece, lo más probable es que falte la `}` del
@@ -452,16 +739,47 @@ impl Parser {
         {
             let inicio = self.i;
             match self.accion() {
-                Ok(a) => acciones.push(a),
-                Err(e) => self.recuperar(e, inicio),
+                Ok(a) => {
+                    acciones.push(a);
+                    self.sentencia_completa();
+                }
+                Err(e) => self.recuperar(e, inicio, true),
             }
         }
-        self.cerrar_bloque("el bloque 'si'", llave.pos)?;
-        Ok(Si {
-            condicion,
-            acciones,
-            pos,
-        })
+        self.cerrar_bloque("el bloque 'si'", llave_pos)?;
+        Ok(acciones)
+    }
+
+    /// Un bloque `{ ... }` **huérfano**: el cuerpo de un `si` cuya cabecera se
+    /// rompió tanto que no se pudo enlazar con su `{` (por ejemplo, si falta
+    /// la palabra `si`). En vez de saltarlo, se analiza como cuerpo de `si`:
+    /// sus errores son independientes y se reportan, y su `alerta` no se marca
+    /// como fuera de lugar (eso sería cascada).
+    fn bloque_huerfano(&mut self) {
+        // Cuenta como un nivel de anidamiento (ver `anidado`). Pasado el
+        // límite, el bloque solo se salta, para no agotar la pila.
+        if self.profundidad >= MAX_ANIDAMIENTO {
+            self.saltar_bloque();
+            return;
+        }
+        let llave = self.advance().pos; // "{"
+        self.pedazo_sobrante = None; // dentro empiezan sentencias de verdad
+        self.profundidad += 1;
+        let resultado = self.cuerpo_si(llave);
+        self.profundidad -= 1;
+        if let Err(e) = resultado {
+            self.reportar(e);
+        }
+    }
+
+    /// La parte `"(" condicion ")" "{"` de la regla `si`. Devuelve la
+    /// condición y la posición de la `{`.
+    fn cabecera_si(&mut self) -> PResult<(Expr, Pos)> {
+        self.expect(TokenKind::ParA, "'(' después de 'si'")?;
+        let condicion = self.condicion()?;
+        self.expect(TokenKind::ParC, "')' para cerrar la condición")?;
+        let llave = self.expect(TokenKind::LlaveA, "'{' para abrir el bloque del 'si'")?;
+        Ok((condicion, llave.pos))
     }
 
     /// accion = alerta | si

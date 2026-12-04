@@ -17,6 +17,8 @@ pub struct Lexer {
     i: usize,
     line: u32,
     col: u32,
+    /// `true` justo después de leer una cadena sin comilla de cierre.
+    cadena_sin_cerrar: bool,
     /// Tabla de símbolos: aquí se inserta cada identificador reconocido.
     pub simbolos: TablaSimbolos,
 }
@@ -50,6 +52,7 @@ impl Lexer {
             i: 0,
             line: 1,
             col: 1,
+            cadena_sin_cerrar: false,
             simbolos: TablaSimbolos::default(),
         }
     }
@@ -121,10 +124,18 @@ impl Lexer {
     /// Manejo de errores: por cada lexema inválido se emite un token
     /// `ERROR_LEX` en la lista de tokens (con el texto culpable) y se guarda
     /// el mensaje en la lista de errores; después el análisis continúa.
-    /// Hay exactamente un `ERROR_LEX` por cada error.
+    /// Al final se quitan los errores en cascada (ver `quitar_cascadas`).
     pub fn analizar(&mut self) -> (Vec<Token>, Vec<CompileError>) {
+        let (tokens, errors) = self.analizar_crudo();
+        let errors = self.quitar_cascadas(errors);
+        (tokens, errors)
+    }
+
+    /// El recorrido del autómata: todos los tokens y todos los errores, sin
+    /// filtrar cascadas (salvo el resto de una cadena partida).
+    fn analizar_crudo(&mut self) -> (Vec<Token>, Vec<CompileError>) {
         let mut tokens = Vec::new();
-        let mut errors = Vec::new();
+        let mut errors: Vec<CompileError> = Vec::new();
         loop {
             self.skip_blank();
             let pos = self.pos();
@@ -165,10 +176,118 @@ impl Lexer {
                         pos,
                     });
                     errors.push(e);
+                    if self.cadena_sin_cerrar {
+                        self.cadena_sin_cerrar = false;
+                        if let Some(fin) = self.resto_de_cadena() {
+                            self.saltar_resto_de_cadena(fin, &mut tokens);
+                        }
+                    }
                 }
             }
         }
         (tokens, errors)
+    }
+
+    // ---------- errores en cascada ----------
+
+    /// Quita los errores que son **consecuencia** de otro (cascada).
+    ///
+    /// Una sola equivocación con comillas o con `//` puede desacomodar toda
+    /// una línea: si falta la comilla que abre `"hora: 10:30\n"`, el texto se
+    /// lee como código y cada `:` o `\` da su propio error; si a un comentario
+    /// le falta una `/`, cada acento del comentario da otro.
+    ///
+    /// Para cada línea con dos o más errores se prueba **una sola corrección**:
+    /// quitar un carácter, poner una comilla, completar un `&&` o un `//`...
+    /// (ver `mejor_correccion`). Si alguna
+    /// hace desaparecer dos o más errores, todos esos venían de la misma
+    /// equivocación: se reporta solo el primero (con una pista) y se descartan
+    /// los demás. Los errores que la corrección no explica son independientes
+    /// y se reportan todos, aunque estén en la misma línea.
+    fn quitar_cascadas(&self, errors: Vec<CompileError>) -> Vec<CompileError> {
+        let lineas: Vec<&[char]> = self.chars.split(|&c| c == '\n').collect();
+        let mut resultado = Vec::new();
+        let mut k = 0;
+        while k < errors.len() {
+            // Errores de la misma línea: errors[k..fin].
+            let linea = errors[k].pos.line;
+            let mut fin = k;
+            while fin < errors.len() && errors[fin].pos.line == linea {
+                fin += 1;
+            }
+            let de_la_linea = &errors[k..fin];
+            let texto = lineas.get(linea as usize - 1).copied().unwrap_or(&[]);
+            let anterior = (linea >= 2).then(|| lineas[linea as usize - 2]);
+            match mejor_correccion(texto, anterior, de_la_linea) {
+                Some((pista, explicados)) => {
+                    // El primero de los explicados es la causa: se reporta con
+                    // la pista. Los demás explicados son cascada.
+                    let mut causa_puesta = false;
+                    for (e, explicado) in de_la_linea.iter().zip(explicados) {
+                        if !explicado {
+                            resultado.push(e.clone());
+                        } else if !causa_puesta {
+                            causa_puesta = true;
+                            let mut causa = e.clone();
+                            causa.msg = format!("{} ({pista})", causa.msg);
+                            resultado.push(causa);
+                        }
+                    }
+                }
+                None => resultado.extend(de_la_linea.iter().cloned()),
+            }
+            k = fin;
+        }
+        resultado
+    }
+
+    /// Se llama justo después de una cadena sin cerrar, con el cursor en el
+    /// fin de su línea. Si alguien partió la cadena con un Enter
+    /// (`alerta "hola` / `mundo";`), su resto queda en la línea siguiente,
+    /// hasta la primera comilla sin `\` delante: esa comilla **cierra** la
+    /// cadena, no abre otra. Devuelve el índice de esa comilla.
+    ///
+    /// Solo hay resto si la línea siguiente tiene un número **impar** de
+    /// comillas (le sobra la que cierra la cadena de arriba). Con un número
+    /// par, como en `alerta "b";`, sus comillas forman sus propias cadenas y
+    /// la línea se analiza normal: devuelve `None`.
+    fn resto_de_cadena(&self) -> Option<usize> {
+        let mut j = self.i + 1; // salta el '\n'
+        let mut primera = None;
+        let mut comillas = 0;
+        while let Some(&c) = self.chars.get(j) {
+            match c {
+                '\n' => break,
+                '"' => {
+                    primera.get_or_insert(j);
+                    comillas += 1;
+                    j += 1;
+                }
+                // Escape: el carácter siguiente no cuenta (salvo el fin de línea).
+                '\\' if self.chars.get(j + 1) != Some(&'\n') => j += 2,
+                _ => j += 1,
+            }
+        }
+        if comillas % 2 == 1 { primera } else { None }
+    }
+
+    /// Consume el resto de una cadena partida (ver `resto_de_cadena`), hasta
+    /// su comilla de cierre en `fin`, y lo emite como un `ERROR_LEX` **sin
+    /// mensaje propio**: es parte del error "cadena sin cerrar" de la línea
+    /// anterior (sería cascada reportarlo otra vez). Después de la comilla el
+    /// análisis sigue normal.
+    fn saltar_resto_de_cadena(&mut self, fin: usize, tokens: &mut Vec<Token>) {
+        self.advance(); // '\n'
+        let pos = self.pos();
+        let inicio = self.i;
+        while self.i <= fin {
+            self.advance();
+        }
+        tokens.push(Token {
+            kind: TokenKind::ErrorLex,
+            lexema: self.lexema(inicio),
+            pos,
+        });
     }
 
     // ---------- q27: espacios ----------
@@ -292,6 +411,7 @@ impl Lexer {
             // q24
             match self.peek() {
                 None | Some('\n') => {
+                    self.cadena_sin_cerrar = true;
                     return Err(CompileError::new(
                         "léxico",
                         "cadena sin cerrar: falta la comilla '\"' antes del fin de la línea",
@@ -394,4 +514,255 @@ impl Lexer {
         };
         Ok(kind)
     }
+}
+
+/// Un cambio de un solo lugar en una línea, para `mejor_correccion`.
+enum Cambio {
+    /// Insertar este texto en la posición dada.
+    Insertar(usize, &'static str),
+    /// Quitar el carácter de la posición dada.
+    Quitar(usize),
+    /// Reemplazar el carácter de la posición dada por otro.
+    Reemplazar(usize, char),
+}
+
+impl Cambio {
+    /// Aplica el cambio a una copia de la línea.
+    fn aplicar(&self, texto: &[char]) -> Vec<char> {
+        let mut nuevo = texto.to_vec();
+        match *self {
+            Cambio::Insertar(k, s) => {
+                for (n, c) in s.chars().enumerate() {
+                    nuevo.insert(k + n, c);
+                }
+            }
+            Cambio::Quitar(k) => {
+                nuevo.remove(k);
+            }
+            Cambio::Reemplazar(k, c) => nuevo[k] = c,
+        }
+        nuevo
+    }
+
+    /// Columna en la línea original de un error que, en la línea corregida,
+    /// está en la columna `col`. `None` si cae en el texto insertado (es un
+    /// error nuevo, que la línea original no tenía).
+    fn columna_original(&self, col: u32) -> Option<u32> {
+        match *self {
+            Cambio::Insertar(k, s) => {
+                let (k, n) = (k as u32, s.chars().count() as u32);
+                if col <= k {
+                    Some(col)
+                } else if col <= k + n {
+                    None
+                } else {
+                    Some(col - n)
+                }
+            }
+            Cambio::Quitar(k) => Some(if col <= k as u32 { col } else { col + 1 }),
+            Cambio::Reemplazar(..) => Some(col),
+        }
+    }
+}
+
+/// Busca la mejor **corrección única** para una línea con varios errores
+/// (ver `Lexer::quitar_cascadas`). Prueba estos cambios de un solo lugar:
+/// - quitar un carácter cualquiera (algo que sobra, como la `e` en `&e&` o
+///   una comilla de más, que corta la cadena antes de tiempo);
+/// - poner una comilla `"` justo después de `alerta`, el único lugar donde
+///   van cadenas (ponerla en otro lado convertiría código en texto y
+///   "explicaría" errores que en realidad son independientes);
+/// - completar un `&&` o `||` al que le falta o le cambiaron un carácter;
+/// - completar un `//` donde hay una `/` sola, o un carácter equivocado junto
+///   a una `/`, en lugar de comentario (al inicio de la línea o después de
+///   `;`, `{` o `}`);
+/// - poner `//` al inicio de la línea si es la continuación del comentario
+///   de la línea anterior, partido con un Enter.
+///
+/// Un cambio sirve si no crea errores nuevos y hace desaparecer al menos dos
+/// errores de la línea. Devuelve la pista para el mensaje y, para cada error,
+/// si el cambio lo explica; `None` si ningún cambio sirve.
+fn mejor_correccion(
+    texto: &[char],
+    anterior: Option<&[char]>,
+    errores: &[CompileError],
+) -> Option<(String, Vec<bool>)> {
+    if errores.len() < 2 {
+        return None;
+    }
+    let comilla = || String::from("parece que falta o sobra una comilla '\"' en esta línea");
+    let comentario = || String::from("¿quisiste escribir un comentario con '//'?");
+    let mut cambios: Vec<(Cambio, String)> = Vec::new();
+    for k in 0..=texto.len() {
+        if let Some(&c) = texto.get(k) {
+            let pista = if c == '"' {
+                comilla()
+            } else {
+                format!("parece que sobra '{c}' en esta línea")
+            };
+            cambios.push((Cambio::Quitar(k), pista));
+        }
+        if despues_de_alerta(texto, k)
+            || (k == primer_no_blanco(texto) && anterior.is_some_and(termina_en_alerta))
+        {
+            cambios.push((Cambio::Insertar(k, "\""), comilla()));
+        }
+        if posicion_de_comentario(texto, k) {
+            if texto.get(k) == Some(&'/') && texto.get(k + 1) != Some(&'/') {
+                cambios.push((Cambio::Insertar(k, "/"), comentario()));
+            }
+            if texto.get(k + 1) == Some(&'/') && texto.get(k + 2) != Some(&'/') {
+                cambios.push((Cambio::Reemplazar(k, '/'), comentario()));
+            }
+        }
+        for doble in ['&', '|'] {
+            let antes = k > 0 && texto[k - 1] == doble;
+            let despues = texto.get(k + 1) == Some(&doble);
+            if k < texto.len() && texto[k] != doble && (antes || despues) {
+                cambios.push((
+                    Cambio::Reemplazar(k, doble),
+                    format!("¿quisiste escribir '{doble}{doble}'?"),
+                ));
+            }
+        }
+    }
+    // La continuación de un comentario partido se reconoce por su contenido:
+    // texto (acentos, `ñ`, `:`), no código. Este cambio solo vale si todos
+    // los errores que explica son de esa clase (ver `es_error_de_texto`).
+    let mut continuacion = None;
+    if anterior.is_some_and(tiene_comentario) && !termina_sentencia(texto) && !empieza_como_codigo(texto) {
+        continuacion = Some(cambios.len());
+        cambios.push((
+            Cambio::Insertar(primer_no_blanco(texto), "//"),
+            String::from("parece la continuación del comentario de la línea anterior; ¿le falta '//'?"),
+        ));
+    }
+
+    let mut mejor: Option<(usize, String, Vec<bool>)> = None;
+    for (n, (cambio, pista)) in cambios.into_iter().enumerate() {
+        let fuente: String = cambio.aplicar(texto).iter().collect();
+        let (_, quedan) = Lexer::new(&fuente).analizar_crudo();
+        // Cada error que queda debe ser uno de los originales.
+        let mut siguen: Vec<(u32, &str)> = Vec::new();
+        let mut nuevos = false;
+        for e in &quedan {
+            match cambio.columna_original(e.pos.col) {
+                Some(c) if errores.iter().any(|o| o.pos.col == c && o.msg == e.msg) => {
+                    siguen.push((c, e.msg.as_str()))
+                }
+                _ => nuevos = true,
+            }
+        }
+        if nuevos {
+            continue;
+        }
+        let explicados: Vec<bool> = errores
+            .iter()
+            .map(|o| !siguen.contains(&(o.pos.col, o.msg.as_str())))
+            .collect();
+        let cuantos = explicados.iter().filter(|&&x| x).count();
+        let solo_texto = errores
+            .iter()
+            .zip(&explicados)
+            .all(|(e, &x)| !x || es_error_de_texto(e));
+        if continuacion == Some(n) && !solo_texto {
+            continue;
+        }
+        if cuantos >= 2 && mejor.as_ref().is_none_or(|m| cuantos > m.0) {
+            mejor = Some((cuantos, pista, explicados));
+        }
+    }
+    mejor.map(|(_, pista, explicados)| (pista, explicados))
+}
+
+/// Índice del primer carácter que no es espacio (o el largo, si no hay).
+fn primer_no_blanco(texto: &[char]) -> usize {
+    texto
+        .iter()
+        .position(|c| !c.is_whitespace())
+        .unwrap_or(texto.len())
+}
+
+/// ¿En `k` puede empezar un comentario? Solo donde una división no tendría
+/// sentido: al inicio de la línea o después de `;`, `{` o `}`.
+fn posicion_de_comentario(texto: &[char], k: usize) -> bool {
+    if k > 0 && texto[k - 1] == '/' {
+        return false;
+    }
+    let antes = texto[..k.min(texto.len())]
+        .iter()
+        .rev()
+        .find(|c| !c.is_whitespace());
+    matches!(antes, None | Some(';' | '{' | '}'))
+}
+
+/// ¿La posición `k` va justo después de la palabra `alerta` (y sus espacios)?
+fn despues_de_alerta(texto: &[char], k: usize) -> bool {
+    let mut j = k;
+    while j > 0 && texto[j - 1].is_whitespace() {
+        j -= 1;
+    }
+    termina_en_alerta(&texto[..j])
+}
+
+/// ¿El texto termina (sin contar espacios) con la palabra `alerta`?
+fn termina_en_alerta(texto: &[char]) -> bool {
+    let fin = texto.len() - texto.iter().rev().take_while(|c| c.is_whitespace()).count();
+    let palabra: Vec<char> = "alerta".chars().collect();
+    let n = palabra.len();
+    fin >= n
+        && texto[fin - n..fin] == palabra[..]
+        && (fin == n || !(texto[fin - n - 1].is_alphanumeric() || texto[fin - n - 1] == '_'))
+}
+
+/// ¿La línea tiene un comentario `//` (fuera de una cadena)?
+fn tiene_comentario(texto: &[char]) -> bool {
+    let mut en_cadena = false;
+    let mut j = 0;
+    while j < texto.len() {
+        match texto[j] {
+            '"' => en_cadena = !en_cadena,
+            '\\' if en_cadena => j += 1,
+            '/' if !en_cadena && texto.get(j + 1) == Some(&'/') => return true,
+            _ => {}
+        }
+        j += 1;
+    }
+    false
+}
+
+/// ¿El error es un carácter que aparece en texto escrito, pero no en código
+/// por equivocación? Letras con acento o `ñ`, y puntuación como `:`, `,`,
+/// `¿`, `?`, `¡`. Sirve para reconocer un comentario partido.
+fn es_error_de_texto(e: &CompileError) -> bool {
+    let Some(resto) = e.msg.strip_prefix("carácter no reconocido '") else {
+        return false;
+    };
+    match resto.chars().next() {
+        Some(c) => (c.is_alphabetic() && !c.is_ascii()) || ":,¿?¡'%".contains(c),
+        None => false,
+    }
+}
+
+/// ¿La línea empieza como una sentencia (con una palabra como `masa` o
+/// `sistema`, o con `}`)? Entonces es código, no un pedazo de comentario.
+fn empieza_como_codigo(texto: &[char]) -> bool {
+    let resto = &texto[primer_no_blanco(texto)..];
+    if resto.first() == Some(&'}') {
+        return true;
+    }
+    let palabra: String = resto.iter().take_while(|c| c.is_ascii_alphabetic()).collect();
+    matches!(
+        palabra.as_str(),
+        "sistema" | "masa" | "resorte" | "amortiguador" | "si" | "simular" | "alerta"
+    )
+}
+
+/// ¿La línea termina (sin contar espacios) en `;`, `{` o `}`, como el código?
+/// Un pedazo de comentario partido normalmente no termina así.
+fn termina_sentencia(texto: &[char]) -> bool {
+    matches!(
+        texto.iter().rev().find(|c| !c.is_whitespace()),
+        Some(';' | '{' | '}')
+    )
 }
