@@ -30,6 +30,10 @@ use resona::token::{Pos, Token, TokenKind};
 /// el archivo dentro del ejecutable. Otros programas se cargan con «Abrir».
 const PROGRAMA_INICIAL: &str = include_str!("../../ejemplos/ok_edificio.res");
 
+/// Contenido de un archivo creado con «Nuevo»: el esqueleto mínimo de un
+/// programa válido, para empezar a escribir dentro de las llaves.
+const PROGRAMA_NUEVO: &str = "// Programa nuevo de Resona\nsistema Nuevo {\n\n}\n";
+
 // ---------- datos ----------
 
 /// Resultado de compilar el texto del editor (fases léxica y sintáctica).
@@ -92,6 +96,9 @@ struct ResonaApp {
     ruta: Option<PathBuf>,
     /// Resultado de la última operación de abrir o guardar.
     aviso: String,
+    /// Texto tal como se abrió o se guardó por última vez. Si el editor
+    /// tiene otro texto, hay cambios sin guardar.
+    guardado: String,
 }
 
 impl ResonaApp {
@@ -104,6 +111,36 @@ impl ResonaApp {
             pestana: Pestana::Errores,
             ruta: None,
             aviso: String::new(),
+            guardado: String::from(PROGRAMA_INICIAL),
+        }
+    }
+
+    /// ¿El texto del editor cambió desde que se abrió o se guardó?
+    fn hay_cambios(&self) -> bool {
+        self.codigo != self.guardado
+    }
+
+    /// Si hay cambios sin guardar, pregunta qué hacer con ellos antes de
+    /// reemplazar el texto del editor (al crear, abrir o cerrar).
+    /// Devuelve `true` si se puede seguir y `false` si el usuario canceló.
+    fn confirmar_cambios(&mut self) -> bool {
+        if !self.hay_cambios() {
+            return true;
+        }
+        let respuesta = rfd::MessageDialog::new()
+            .set_title("Resona")
+            .set_description("El programa tiene cambios sin guardar. ¿Quieres guardarlos?")
+            .set_level(rfd::MessageLevel::Warning)
+            .set_buttons(rfd::MessageButtons::YesNoCancel)
+            .show();
+        match respuesta {
+            // Sí: se sigue solo si de verdad se guardó (pudo cancelar el
+            // explorador o fallar la escritura).
+            rfd::MessageDialogResult::Yes => self.guardar(),
+            // No: se descartan los cambios.
+            rfd::MessageDialogResult::No => true,
+            // Cancelar o cerrar el aviso: no se hace nada.
+            _ => false,
         }
     }
 
@@ -112,6 +149,7 @@ impl ResonaApp {
     fn cargar(&mut self, codigo: &str) {
         // Se quita la marca invisible (BOM) que agregan algunos editores.
         self.codigo = String::from(codigo.strip_prefix('\u{feff}').unwrap_or(codigo));
+        self.guardado = self.codigo.clone();
         self.analisis = None;
         self.desactualizado = false;
     }
@@ -130,6 +168,9 @@ impl ResonaApp {
     /// Abre la ventana de Windows para elegir un archivo y lo carga en el editor.
     /// `rfd` ("Rusty File Dialogs") muestra el explorador nativo del sistema.
     fn elegir_y_abrir(&mut self) {
+        if !self.confirmar_cambios() {
+            return;
+        }
         let dialogo = rfd::FileDialog::new()
             .set_title("Abrir programa de Resona")
             .add_filter("Programas de Resona", &["res"])
@@ -152,9 +193,34 @@ impl ResonaApp {
         }
     }
 
+    /// Pregunta el nombre y la carpeta de un archivo nuevo, lo crea con el
+    /// esqueleto `PROGRAMA_NUEVO` y lo deja abierto en el editor.
+    fn nuevo(&mut self) {
+        if !self.confirmar_cambios() {
+            return;
+        }
+        let dialogo = rfd::FileDialog::new()
+            .set_title("Nuevo programa de Resona")
+            .add_filter("Programas de Resona", &["res"])
+            .set_file_name("nuevo.res")
+            .set_directory(carpeta_inicial(self.ruta.as_deref()));
+        // `save_file` devuelve `None` si el usuario cancela.
+        let Some(ruta) = dialogo.save_file() else {
+            return;
+        };
+        match fs::write(&ruta, PROGRAMA_NUEVO) {
+            Ok(()) => {
+                self.cargar(PROGRAMA_NUEVO);
+                self.aviso = String::from("archivo creado");
+                self.ruta = Some(ruta);
+            }
+            Err(e) => self.aviso = format!("no se pudo crear: {e}"),
+        }
+    }
+
     /// Guarda en el archivo abierto. Si todavía no hay uno (el programa
-    /// inicial), pregunta dónde guardarlo.
-    fn guardar(&mut self) {
+    /// inicial), pregunta dónde guardarlo. Devuelve `true` si se guardó.
+    fn guardar(&mut self) -> bool {
         let ruta = match &self.ruta {
             Some(ruta) => ruta.clone(),
             None => {
@@ -165,7 +231,7 @@ impl ResonaApp {
                     .set_directory(carpeta_inicial(None));
                 match dialogo.save_file() {
                     Some(ruta) => ruta,
-                    None => return, // el usuario canceló
+                    None => return false, // el usuario canceló
                 }
             }
         };
@@ -173,8 +239,13 @@ impl ResonaApp {
             Ok(()) => {
                 self.aviso = String::from("archivo guardado");
                 self.ruta = Some(ruta);
+                self.guardado = self.codigo.clone();
+                true
             }
-            Err(e) => self.aviso = format!("no se pudo guardar: {e}"),
+            Err(e) => {
+                self.aviso = format!("no se pudo guardar: {e}");
+                false
+            }
         }
     }
 }
@@ -406,6 +477,12 @@ fn diccionario_de_errores(ui: &mut egui::Ui, analisis: Option<&Analisis>) {
 impl eframe::App for ResonaApp {
     /// egui llama a esta función cada vez que hay que redibujar la ventana.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Al cerrar la ventana con cambios sin guardar se pregunta primero.
+        // Si el usuario cancela, se le pide a egui que no cierre.
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.confirmar_cambios() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         egui::Panel::top("barra").show(ui, |ui| self.barra_superior(ui));
         egui::Panel::bottom("errores")
             .resizable(true)
@@ -440,6 +517,13 @@ impl ResonaApp {
             ui.separator();
 
             if ui
+                .button("Nuevo")
+                .on_hover_text("Crear un archivo .res")
+                .clicked()
+            {
+                self.nuevo();
+            }
+            if ui
                 .button("Abrir")
                 .on_hover_text("Buscar un archivo .res")
                 .clicked()
@@ -450,10 +534,13 @@ impl ResonaApp {
                 self.guardar();
             }
             // Nombre del archivo abierto; la ruta completa aparece al pasar el ratón.
+            // Un `*` al final indica que hay cambios sin guardar.
+            let marca = if self.hay_cambios() { " *" } else { "" };
             match &self.ruta {
                 Some(ruta) => {
                     let nombre = ruta.file_name().unwrap_or_default().to_string_lossy();
-                    ui.label(nombre).on_hover_text(ruta.display().to_string());
+                    ui.label(format!("{nombre}{marca}"))
+                        .on_hover_text(ruta.display().to_string());
                 }
                 None => {
                     ui.weak("programa sin guardar");

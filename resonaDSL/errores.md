@@ -232,6 +232,7 @@ No son errores de compilación: indican un problema al leer o escribir el archiv
 | Línea de comandos | `no se pudo leer <ruta>: <motivo>` | `2` |
 | Interfaz gráfica | `no se pudo abrir: <motivo>` | — |
 | Interfaz gráfica | `no se pudo guardar: <motivo>` | — |
+| Interfaz gráfica | `no se pudo crear: <motivo>` | — |
 
 ## Dónde probarlos
 
