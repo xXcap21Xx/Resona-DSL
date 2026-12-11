@@ -4,6 +4,7 @@
 //! `pub mod x;` le dice a Rust: "existe el archivo `x.rs` y es público".
 
 pub mod ast;
+pub mod diccionario;
 pub mod error;
 pub mod lexer;
 pub mod parser;

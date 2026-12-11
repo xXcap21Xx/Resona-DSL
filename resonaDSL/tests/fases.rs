@@ -2,6 +2,7 @@
 //! Cada función marcada con `#[test]` es una prueba independiente.
 
 use resona::ast::{Accion, Elemento, Nodo, Sistema};
+use resona::diccionario::DICCIONARIO;
 use resona::lexer::Lexer;
 use resona::parser::Parser;
 use resona::token::TokenKind::{self, *};
@@ -692,4 +693,68 @@ fn error_recuperacion_sigue_despues_del_bloque_roto() {
     // masa de abajo también se reporta.
     let src = "sistema S {\n  si (> 1) { alerta \"a\"; }\n  masa = 1 kg;\n}";
     assert_eq!(errores_sint(src), vec![(2, 7), (3, 8)]);
+}
+
+// ---------- diccionario de errores ----------
+
+/// Códigos de los errores de un programa: léxicos si los hay, si no sintácticos.
+fn codigos(src: &str) -> Vec<u16> {
+    let errs = match Lexer::new(src).tokenize() {
+        Err(errs) => errs,
+        Ok(tokens) => match Parser::new(tokens).parse() {
+            Ok(_) => Vec::new(),
+            Err(errs) => errs,
+        },
+    };
+    errs.iter().map(|e| e.codigo.entrada().codigo).collect()
+}
+
+#[test]
+fn diccionario_codigos_de_los_ejemplos() {
+    assert_eq!(
+        codigos(include_str!("../ejemplos/error_lexico.res")),
+        vec![101, 101, 102, 104, 105, 106, 107, 103]
+    );
+    assert_eq!(
+        codigos(include_str!("../ejemplos/error_sintactico.res")),
+        vec![205, 201, 201, 206, 204, 207, 208, 201, 201, 203, 209]
+    );
+}
+
+/// Todos los errores del diccionario se pueden producir, y cada error que
+/// produce el compilador está en el diccionario.
+#[test]
+fn diccionario_cada_codigo_se_puede_producir() {
+    let anidado = format!("sistema S {{ masa x = {}1{}; }}", "(".repeat(65), ")".repeat(65));
+    let operadores = format!("sistema S {{ masa x = 1{}; }}", "+1".repeat(257));
+    let mut producidos: Vec<u16> = [
+        include_str!("../ejemplos/error_lexico.res"),
+        include_str!("../ejemplos/error_sintactico.res"),
+        "masa p1 = 1 kg;",
+        anidado.as_str(),
+        operadores.as_str(),
+    ]
+    .iter()
+    .flat_map(|src| codigos(src))
+    .collect();
+    producidos.sort();
+    producidos.dedup();
+    let todos: Vec<u16> = DICCIONARIO.iter().map(|c| c.entrada().codigo).collect();
+    assert_eq!(producidos, todos);
+}
+
+/// Los códigos no se repiten y `errores.md` documenta cada uno.
+#[test]
+fn diccionario_coincide_con_errores_md() {
+    let catalogo = include_str!("../errores.md");
+    let mut vistos = Vec::new();
+    for codigo in DICCIONARIO {
+        let n = codigo.entrada().codigo;
+        assert!(!vistos.contains(&n), "código repetido: {n}");
+        vistos.push(n);
+        assert!(
+            catalogo.contains(&format!("| {n} |")),
+            "falta el código {n} en errores.md"
+        );
+    }
 }

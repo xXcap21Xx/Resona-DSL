@@ -19,6 +19,7 @@
 //! sigue analizando, para reportar todos los errores de una vez.
 
 use crate::ast::{Accion, Elemento, Expr, FactorUnidad, Nodo, OpBinario, OpUnario, Si, Sistema};
+use crate::diccionario::CodigoError;
 use crate::error::CompileError;
 use crate::token::{Pos, Token, TokenKind};
 
@@ -158,7 +159,7 @@ impl Parser {
             None => self.current().pos,
         };
         Err(CompileError::new(
-            "sintáctico",
+            CodigoError::FaltaPuntoYComa,
             format!(
                 "falta ';' al final de la sentencia (después venía {})",
                 describir(self.current())
@@ -173,25 +174,38 @@ impl Parser {
             self.advance();
             return Ok(());
         }
-        Err(self.error(format!(
-            "falta '}}' para cerrar {que} abierto en la línea {} (se encontró {})",
-            abierto.line,
-            describir(self.current())
-        )))
+        Err(self.error(
+            CodigoError::FaltaLlave,
+            format!(
+                "falta '}}' para cerrar {que} abierto en la línea {} (se encontró {})",
+                abierto.line,
+                describir(self.current())
+            ),
+        ))
     }
 
     /// Error en la posición del token actual. El token culpable **no** se
     /// consume, para que el `^` del mensaje apunte a él.
-    fn error(&self, msg: String) -> CompileError {
-        CompileError::new("sintáctico", msg, self.current().pos)
+    /// `codigo` es la clave del error en el diccionario (`src/diccionario.rs`).
+    fn error(&self, codigo: CodigoError, msg: String) -> CompileError {
+        CompileError::new(codigo, msg, self.current().pos)
     }
 
-    /// El error más común: "se esperaba X, pero se encontró Y".
+    /// El error más común: "se esperaba X, pero se encontró Y" (código 201).
     fn error_esperaba(&self, que: &str) -> CompileError {
-        self.error(format!(
-            "se esperaba {que}, pero se encontró {}",
-            describir(self.current())
-        ))
+        self.esperaba(CodigoError::SeEsperaba, que)
+    }
+
+    /// "Se esperaba X, pero se encontró Y" con un código más específico que
+    /// el 201, por ejemplo cuando falta una expresión (206).
+    fn esperaba(&self, codigo: CodigoError, que: &str) -> CompileError {
+        self.error(
+            codigo,
+            format!(
+                "se esperaba {que}, pero se encontró {}",
+                describir(self.current())
+            ),
+        )
     }
 
     // ---------- límites ----------
@@ -205,10 +219,13 @@ impl Parser {
     /// `<T>` significa que sirve para cualquier regla, devuelva lo que devuelva.
     fn anidado<T>(&mut self, regla: fn(&mut Parser) -> PResult<T>) -> PResult<T> {
         if self.profundidad >= MAX_ANIDAMIENTO {
-            return Err(self.error(format!(
-                "hay demasiados niveles anidados (el máximo es {MAX_ANIDAMIENTO}: paréntesis, \
+            return Err(self.error(
+                CodigoError::DemasiadoAnidamiento,
+                format!(
+                    "hay demasiados niveles anidados (el máximo es {MAX_ANIDAMIENTO}: paréntesis, \
                  signos o bloques 'si' uno dentro de otro)"
-            )));
+                ),
+            ));
         }
         self.profundidad += 1;
         let resultado = regla(self);
@@ -221,9 +238,10 @@ impl Parser {
     fn contar_operador(&mut self) -> PResult<()> {
         self.operadores += 1;
         if self.operadores > MAX_OPERADORES {
-            return Err(self.error(format!(
-                "la sentencia tiene demasiados operadores (el máximo es {MAX_OPERADORES})"
-            )));
+            return Err(self.error(
+                CodigoError::DemasiadosOperadores,
+                format!("la sentencia tiene demasiados operadores (el máximo es {MAX_OPERADORES})"),
+            ));
         }
         Ok(())
     }
@@ -491,7 +509,10 @@ impl Parser {
         }
 
         if !self.check(&TokenKind::Eof) {
-            return Err(self.error_esperaba("el fin del archivo (solo puede haber un sistema por archivo)"));
+            return Err(self.esperaba(
+                CodigoError::SobraDespuesDelSistema,
+                "el fin del archivo (solo puede haber un sistema por archivo)",
+            ));
         }
         Ok(sistema)
     }
@@ -499,10 +520,13 @@ impl Parser {
     /// sistema = "sistema" ID "{" { elemento } "}"
     fn sistema(&mut self) -> PResult<Sistema> {
         if !self.check(&TokenKind::PrSistema) {
-            return Err(self.error(format!(
-                "el programa debe empezar con 'sistema', pero se encontró {}",
-                describir(self.current())
-            )));
+            return Err(self.error(
+                CodigoError::FaltaSistema,
+                format!(
+                    "el programa debe empezar con 'sistema', pero se encontró {}",
+                    describir(self.current())
+                ),
+            ));
         }
         let pos = self.advance().pos;
         // Si la cabecera está mal (`sistema {`, `sistema && {`, `sistema S`
@@ -606,10 +630,12 @@ impl Parser {
             TokenKind::PrAmortiguador => self.amortiguador(),
             TokenKind::PrSi => Ok(Elemento::Si(self.si()?)),
             TokenKind::PrSimular => self.simular(),
-            TokenKind::PrAlerta => {
-                Err(self.error(String::from("'alerta' solo puede ir dentro de un bloque 'si'")))
-            }
-            _ => Err(self.error_esperaba(
+            TokenKind::PrAlerta => Err(self.error(
+                CodigoError::AlertaFueraDeSi,
+                String::from("'alerta' solo puede ir dentro de un bloque 'si'"),
+            )),
+            _ => Err(self.esperaba(
+                CodigoError::ElementoInvalido,
                 "un elemento del sistema ('masa', 'resorte', 'amortiguador', 'si' o 'simular')",
             )),
         }
@@ -877,9 +903,10 @@ impl Parser {
         let pos = self.advance().pos;
         let der = self.expr()?;
         if self.check(&TokenKind::OpRel(String::new())) {
-            return Err(self.error(String::from(
-                "no se pueden encadenar comparaciones; usa '&&' (por ejemplo 'a < b && b < c')",
-            )));
+            return Err(self.error(
+                CodigoError::ComparacionEncadenada,
+                String::from("no se pueden encadenar comparaciones; usa '&&' (por ejemplo 'a < b && b < c')"),
+            ));
         }
         Ok(binario(op, izq, der, pos))
     }
@@ -974,7 +1001,10 @@ impl Parser {
                 self.expect(TokenKind::ParC, "')'")?;
                 Ok(e)
             }
-            _ => Err(self.error_esperaba("una expresión (un número, un nombre o '(')")),
+            _ => Err(self.esperaba(
+                CodigoError::FaltaExpresion,
+                "una expresión (un número, un nombre o '(')",
+            )),
         }
     }
 

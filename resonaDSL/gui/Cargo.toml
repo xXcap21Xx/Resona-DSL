@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 eframe = "0.37.0"
 resona = { version = "0.1.0", path = ".." }
+rfd = "0.18.0"

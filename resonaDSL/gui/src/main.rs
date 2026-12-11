@@ -12,41 +12,23 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, RichText, Stroke};
 
 use resona::ast::Arbol;
+use resona::diccionario::DICCIONARIO;
 use resona::error::CompileError;
 use resona::lexer::Lexer;
 use resona::parser::Parser;
 use resona::simbolos::Simbolo;
 use resona::token::{Pos, Token, TokenKind};
 
-/// Programas de ejemplo. `include_str!` copia el archivo dentro del ejecutable.
-const EJEMPLOS: &[(&str, &str)] = &[
-    (
-        "Edificio de dos pisos",
-        include_str!("../../ejemplos/ok_edificio.res"),
-    ),
-    (
-        "Lexemas que se solapan",
-        include_str!("../../ejemplos/ok_solapes.res"),
-    ),
-    (
-        "Retrocesos del autómata (solo fase léxica)",
-        include_str!("../../ejemplos/lexico_retrocesos.res"),
-    ),
-    (
-        "Programa con errores léxicos",
-        include_str!("../../ejemplos/error_lexico.res"),
-    ),
-    (
-        "Programa con errores sintácticos",
-        include_str!("../../ejemplos/error_sintactico.res"),
-    ),
-];
+/// Programa que aparece en el editor al abrir la ventana. `include_str!` copia
+/// el archivo dentro del ejecutable. Otros programas se cargan con «Abrir».
+const PROGRAMA_INICIAL: &str = include_str!("../../ejemplos/ok_edificio.res");
 
 // ---------- datos ----------
 
@@ -105,8 +87,9 @@ struct ResonaApp {
     /// es decir, las tablas ya no corresponden a lo que hay en el editor.
     desactualizado: bool,
     pestana: Pestana,
-    /// Ruta escrita en la barra superior, para abrir o guardar.
-    ruta: String,
+    /// Archivo abierto en el editor. `None` mientras se muestra el programa
+    /// inicial: al guardar se pregunta dónde.
+    ruta: Option<PathBuf>,
     /// Resultado de la última operación de abrir o guardar.
     aviso: String,
 }
@@ -114,11 +97,12 @@ struct ResonaApp {
 impl ResonaApp {
     fn new() -> Self {
         Self {
-            codigo: String::from(EJEMPLOS[0].1),
+            codigo: String::from(PROGRAMA_INICIAL),
             analisis: None,
             desactualizado: false,
-            pestana: Pestana::Tokens,
-            ruta: String::from("ejemplos/ok_edificio.res"),
+            // Antes de compilar, la única pestaña con contenido es el diccionario.
+            pestana: Pestana::Errores,
+            ruta: None,
             aviso: String::new(),
         }
     }
@@ -136,31 +120,62 @@ impl ResonaApp {
     fn compilar(&mut self) {
         let analisis = analizar(&self.codigo);
         if !analisis.errores.is_empty() {
-            // Si hubo errores se abre directo la pestaña de errores.
+            // Si hubo errores se abre directo el diccionario, donde salen marcados.
             self.pestana = Pestana::Errores;
-        } else if self.pestana == Pestana::Errores {
-            // Sin errores, esa pestaña quedaría vacía: se regresa a la de tokens.
-            self.pestana = Pestana::Tokens;
         }
         self.analisis = Some(analisis);
         self.desactualizado = false;
     }
 
-    fn abrir(&mut self) {
-        match fs::read_to_string(self.ruta.trim()) {
+    /// Abre la ventana de Windows para elegir un archivo y lo carga en el editor.
+    /// `rfd` ("Rusty File Dialogs") muestra el explorador nativo del sistema.
+    fn elegir_y_abrir(&mut self) {
+        let dialogo = rfd::FileDialog::new()
+            .set_title("Abrir programa de Resona")
+            .add_filter("Programas de Resona", &["res"])
+            .add_filter("Todos los archivos", &["*"])
+            .set_directory(carpeta_inicial(self.ruta.as_deref()));
+        // `pick_file` devuelve `None` si el usuario cierra la ventana sin elegir.
+        if let Some(ruta) = dialogo.pick_file() {
+            self.abrir(ruta);
+        }
+    }
+
+    fn abrir(&mut self, ruta: PathBuf) {
+        match fs::read_to_string(&ruta) {
             Ok(texto) => {
                 self.cargar(&texto);
                 self.aviso = String::from("archivo abierto");
+                self.ruta = Some(ruta);
             }
             Err(e) => self.aviso = format!("no se pudo abrir: {e}"),
         }
     }
 
+    /// Guarda en el archivo abierto. Si todavía no hay uno (el programa
+    /// inicial), pregunta dónde guardarlo.
     fn guardar(&mut self) {
-        self.aviso = match fs::write(self.ruta.trim(), &self.codigo) {
-            Ok(()) => String::from("archivo guardado"),
-            Err(e) => format!("no se pudo guardar: {e}"),
+        let ruta = match &self.ruta {
+            Some(ruta) => ruta.clone(),
+            None => {
+                let dialogo = rfd::FileDialog::new()
+                    .set_title("Guardar programa de Resona")
+                    .add_filter("Programas de Resona", &["res"])
+                    .set_file_name("programa.res")
+                    .set_directory(carpeta_inicial(None));
+                match dialogo.save_file() {
+                    Some(ruta) => ruta,
+                    None => return, // el usuario canceló
+                }
+            }
         };
+        match fs::write(&ruta, &self.codigo) {
+            Ok(()) => {
+                self.aviso = String::from("archivo guardado");
+                self.ruta = Some(ruta);
+            }
+            Err(e) => self.aviso = format!("no se pudo guardar: {e}"),
+        }
     }
 }
 
@@ -304,6 +319,88 @@ fn resaltar(codigo: &str, fuente: &FontId, mostrar_errores: bool, errores_sint: 
     job
 }
 
+/// Carpeta donde se abre el explorador: la del archivo abierto o, si no hay,
+/// la carpeta `ejemplos` (si existe) o la carpeta actual.
+fn carpeta_inicial(abierto: Option<&Path>) -> PathBuf {
+    if let Some(carpeta) = abierto.and_then(Path::parent) {
+        return carpeta.to_path_buf();
+    }
+    let actual = std::env::current_dir().unwrap_or_default();
+    let ejemplos = actual.join("ejemplos");
+    if ejemplos.is_dir() { ejemplos } else { actual }
+}
+
+/// Dibuja el diccionario de errores: todos los errores que puede reportar el
+/// compilador, haya o no en el programa. Si ya se compiló (`analisis` es
+/// `Some`), los errores que aparecieron se pintan de rojo con su línea y columna.
+fn diccionario_de_errores(ui: &mut egui::Ui, analisis: Option<&Analisis>) {
+    ui.strong("Diccionario de errores");
+    match analisis {
+        None => {
+            ui.weak("Compila (F5) para marcar los errores del programa.");
+        }
+        Some(a) if a.errores.is_empty() => {
+            ui.colored_label(
+                COLOR_CORRECTO,
+                "Este programa no tiene errores léxicos ni sintácticos.",
+            );
+        }
+        Some(a) => {
+            ui.colored_label(
+                COLOR_ERROR,
+                format!(
+                    "Este programa tiene {} error(es); están marcados en rojo.",
+                    a.errores.len()
+                ),
+            );
+        }
+    }
+    ui.add_space(4.0);
+    // Sin compilar no hay errores que marcar: la lista queda vacía.
+    let errores: &[CompileError] = match analisis {
+        Some(a) => &a.errores,
+        None => &[],
+    };
+    egui::Grid::new("diccionario_errores")
+        .striped(true)
+        .spacing([18.0, 4.0])
+        .show(ui, |ui| {
+            for titulo in ["CÓDIGO", "FASE", "ERROR", "CAUSA", "EJEMPLO", "EN ESTE PROGRAMA"] {
+                ui.strong(titulo);
+            }
+            ui.end_row();
+            for codigo in DICCIONARIO {
+                let entrada = codigo.entrada();
+                // Posiciones donde apareció este error, por ejemplo "3:17, 5:24".
+                let posiciones: Vec<String> = errores
+                    .iter()
+                    .filter(|e| e.codigo == codigo)
+                    .map(|e| format!("{}:{}", e.pos.line, e.pos.col))
+                    .collect();
+                let color = if posiciones.is_empty() {
+                    ui.visuals().text_color()
+                } else {
+                    COLOR_ERROR
+                };
+                ui.label(RichText::new(entrada.codigo.to_string()).monospace().color(color));
+                ui.label(entrada.fase);
+                ui.label(RichText::new(entrada.nombre).color(color));
+                ui.label(entrada.causa);
+                ui.monospace(entrada.ejemplo);
+                if posiciones.is_empty() {
+                    ui.weak("—");
+                } else {
+                    ui.label(
+                        RichText::new(posiciones.join(", "))
+                            .monospace()
+                            .color(COLOR_ERROR),
+                    );
+                }
+                ui.end_row();
+            }
+        });
+}
+
 // ---------- ventana ----------
 
 impl eframe::App for ResonaApp {
@@ -342,25 +439,25 @@ impl ResonaApp {
             }
             ui.separator();
 
-            egui::ComboBox::from_id_salt("ejemplos")
-                .selected_text("Ejemplos")
-                .show_ui(ui, |ui| {
-                    for (nombre, codigo) in EJEMPLOS {
-                        if ui.selectable_label(false, *nombre).clicked() {
-                            self.cargar(codigo);
-                            self.aviso.clear();
-                        }
-                    }
-                });
-            ui.separator();
-
-            ui.label("Archivo:");
-            ui.add(egui::TextEdit::singleline(&mut self.ruta).desired_width(260.0));
-            if ui.button("Abrir").clicked() {
-                self.abrir();
+            if ui
+                .button("Abrir")
+                .on_hover_text("Buscar un archivo .res")
+                .clicked()
+            {
+                self.elegir_y_abrir();
             }
             if ui.button("Guardar").clicked() {
                 self.guardar();
+            }
+            // Nombre del archivo abierto; la ruta completa aparece al pasar el ratón.
+            match &self.ruta {
+                Some(ruta) => {
+                    let nombre = ruta.file_name().unwrap_or_default().to_string_lossy();
+                    ui.label(nombre).on_hover_text(ruta.display().to_string());
+                }
+                None => {
+                    ui.weak("programa sin guardar");
+                }
             }
             ui.weak(self.aviso.as_str());
         });
@@ -420,34 +517,48 @@ impl ResonaApp {
 
     fn panel_tablas(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        // `let ... else`: si todavía no se compila, se muestra un aviso y se sale.
-        let Some(analisis) = &self.analisis else {
-            ui.weak("Presiona «Compilar» (F5) para ver los tokens, los símbolos, el árbol y los errores.");
-            return;
-        };
-        ui.horizontal(|ui| {
-            let n_tokens = analisis.tokens.len().saturating_sub(1); // sin EOF
-            let n_simbolos = analisis.simbolos.len();
-            ui.selectable_value(&mut self.pestana, Pestana::Tokens, format!("Tokens ({n_tokens})"));
-            ui.selectable_value(
-                &mut self.pestana,
-                Pestana::Simbolos,
-                format!("Símbolos ({n_simbolos})"),
-            );
-            ui.selectable_value(&mut self.pestana, Pestana::Arbol, "Árbol");
-            // El título de la pestaña se pinta de rojo cuando hay errores.
-            let n_errores = analisis.errores.len();
-            let mut titulo = RichText::new(format!("Errores ({n_errores})"));
-            if n_errores > 0 {
-                titulo = titulo.color(COLOR_ERROR);
+        // Las pestañas se ven siempre. Antes de compilar no hay tokens, símbolos
+        // ni árbol, pero el diccionario de errores sí se puede consultar.
+        ui.horizontal(|ui| match &self.analisis {
+            Some(analisis) => {
+                let n_tokens = analisis.tokens.len().saturating_sub(1); // sin EOF
+                let n_simbolos = analisis.simbolos.len();
+                ui.selectable_value(&mut self.pestana, Pestana::Tokens, format!("Tokens ({n_tokens})"));
+                ui.selectable_value(
+                    &mut self.pestana,
+                    Pestana::Simbolos,
+                    format!("Símbolos ({n_simbolos})"),
+                );
+                ui.selectable_value(&mut self.pestana, Pestana::Arbol, "Árbol");
+                // El título de la pestaña se pinta de rojo cuando hay errores.
+                let n_errores = analisis.errores.len();
+                let mut titulo = RichText::new(format!("Errores ({n_errores})"));
+                if n_errores > 0 {
+                    titulo = titulo.color(COLOR_ERROR);
+                }
+                ui.selectable_value(&mut self.pestana, Pestana::Errores, titulo);
             }
-            ui.selectable_value(&mut self.pestana, Pestana::Errores, titulo);
+            None => {
+                ui.selectable_value(&mut self.pestana, Pestana::Tokens, "Tokens");
+                ui.selectable_value(&mut self.pestana, Pestana::Simbolos, "Símbolos");
+                ui.selectable_value(&mut self.pestana, Pestana::Arbol, "Árbol");
+                ui.selectable_value(&mut self.pestana, Pestana::Errores, "Errores");
+            }
         });
         ui.separator();
 
-        egui::ScrollArea::both()
-            .auto_shrink(false)
-            .show(ui, |ui| match self.pestana {
+        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            // El diccionario no depende de la compilación: se dibuja siempre.
+            if self.pestana == Pestana::Errores {
+                diccionario_de_errores(ui, self.analisis.as_ref());
+                return;
+            }
+            // `let ... else`: si todavía no se compila, se muestra un aviso y se sale.
+            let Some(analisis) = &self.analisis else {
+                ui.weak("Presiona «Compilar» (F5) para ver los tokens, los símbolos y el árbol.");
+                return;
+            };
+            match self.pestana {
                 Pestana::Tokens => {
                     egui::Grid::new("tabla_tokens")
                         .striped(true)
@@ -482,34 +593,8 @@ impl ResonaApp {
                         );
                     }
                 },
-                Pestana::Errores => {
-                    if analisis.errores.is_empty() {
-                        ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos ni sintácticos");
-                        return;
-                    }
-                    // Líneas del programa, para mostrar el texto donde ocurrió cada error.
-                    // Se usa el código compilado: si el editor cambió, sus líneas ya no coinciden.
-                    let lineas: Vec<&str> = analisis.codigo.lines().collect();
-                    egui::Grid::new("tabla_errores")
-                        .striped(true)
-                        .spacing([18.0, 4.0])
-                        .show(ui, |ui| {
-                            for titulo in ["#", "LÍN:COL", "FASE", "DESCRIPCIÓN", "LÍNEA DEL PROGRAMA"] {
-                                ui.strong(titulo);
-                            }
-                            ui.end_row();
-                            for (n, e) in analisis.errores.iter().enumerate() {
-                                ui.monospace(format!("{}", n + 1));
-                                ui.monospace(format!("{}:{}", e.pos.line, e.pos.col));
-                                ui.colored_label(COLOR_ERROR, e.phase);
-                                ui.label(e.msg.as_str());
-                                // `get` devuelve `None` si la línea no existe, en vez de fallar.
-                                let texto = lineas.get(e.pos.line as usize - 1).copied().unwrap_or("");
-                                ui.monospace(texto.trim());
-                                ui.end_row();
-                            }
-                        });
-                }
+                // Ya se atendió arriba, antes de pedir la compilación.
+                Pestana::Errores => {}
                 Pestana::Simbolos => {
                     egui::Grid::new("tabla_simbolos")
                         .striped(true)
@@ -529,7 +614,8 @@ impl ResonaApp {
                             }
                         });
                 }
-            });
+            }
+        });
     }
 
     fn panel_errores(&mut self, ui: &mut egui::Ui) {
@@ -548,11 +634,19 @@ impl ResonaApp {
             ui.colored_label(COLOR_ERROR, format!("{} error(es) {fase}s", errores.len()));
         }
         ui.separator();
+        // Líneas del programa, para mostrar el texto donde ocurrió cada error.
+        // Se usa el código compilado: si el editor cambió, sus líneas ya no coinciden.
+        let lineas: Vec<&str> = analisis.codigo.lines().collect();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for e in errores {
                 ui.horizontal(|ui| {
                     ui.monospace(format!("línea {}, columna {}", e.pos.line, e.pos.col));
+                    // El código lleva a la fila del diccionario de errores.
+                    ui.colored_label(COLOR_ERROR, format!("[{}]", e.codigo.entrada().codigo));
                     ui.label(e.msg.as_str());
+                    // `get` devuelve `None` si la línea no existe, en vez de fallar.
+                    let texto = lineas.get(e.pos.line as usize - 1).copied().unwrap_or("");
+                    ui.weak(RichText::new(texto.trim()).monospace());
                 });
             }
         });
@@ -571,8 +665,7 @@ fn main() -> eframe::Result {
     // Si se pasó un archivo en la línea de comandos, se abre al iniciar:
     //   cargo run -p resona-gui -- ejemplos/error_lexico.res
     if let Some(ruta) = std::env::args().nth(1) {
-        app.ruta = ruta;
-        app.abrir();
+        app.abrir(PathBuf::from(ruta));
     }
     // El último argumento es una función que crea la aplicación al abrir la ventana.
     eframe::run_native(

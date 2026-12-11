@@ -6,6 +6,7 @@
 //! q0 de la especificación: según el primer carácter elige un subautómata.
 //! Los comentarios `q1`, `q7`, ... son los estados de la sección 5.
 
+use crate::diccionario::CodigoError;
 use crate::error::CompileError;
 use crate::simbolos::TablaSimbolos;
 use crate::token::{Pos, Token, TokenKind, keyword};
@@ -359,7 +360,7 @@ impl Lexer {
             match texto.parse::<f64>() {
                 Ok(valor) if valor.is_finite() => Ok(TokenKind::Real(valor)),
                 _ => Err(CompileError::new(
-                    "léxico",
+                    CodigoError::RealFueraDeRango,
                     format!("el número real '{texto}' está fuera de rango"),
                     pos,
                 )),
@@ -368,7 +369,7 @@ impl Lexer {
             match texto.parse::<i64>() {
                 Ok(valor) => Ok(TokenKind::Entero(valor)),
                 Err(_) => Err(CompileError::new(
-                    "léxico",
+                    CodigoError::EnteroDemasiadoGrande,
                     format!("el número entero '{texto}' es demasiado grande"),
                     pos,
                 )),
@@ -413,7 +414,7 @@ impl Lexer {
                 None | Some('\n') => {
                     self.cadena_sin_cerrar = true;
                     return Err(CompileError::new(
-                        "léxico",
+                        CodigoError::CadenaSinCerrar,
                         "cadena sin cerrar: falta la comilla '\"' antes del fin de la línea",
                         inicio,
                     ));
@@ -435,7 +436,7 @@ impl Lexer {
                         Some(otro) => {
                             if error_escape.is_none() {
                                 error_escape = Some(CompileError::new(
-                                    "léxico",
+                                    CodigoError::EscapeInvalido,
                                     format!(
                                         "escape inválido '\\{otro}': solo se permiten \\n, \\t, \\\" y \\\\"
                                     ),
@@ -480,7 +481,7 @@ impl Lexer {
             '&' if self.sigue('&') => TokenKind::OpLog(String::from("&&")),
             '&' => {
                 return Err(CompileError::new(
-                    "léxico",
+                    CodigoError::AmpersandSuelto,
                     "'&' suelto no es un operador; ¿quisiste escribir '&&'?",
                     pos,
                 ));
@@ -489,7 +490,7 @@ impl Lexer {
             '|' if self.sigue('|') => TokenKind::OpLog(String::from("||")),
             '|' => {
                 return Err(CompileError::new(
-                    "léxico",
+                    CodigoError::BarraSuelta,
                     "'|' suelto no es un operador; ¿quisiste escribir '||'?",
                     pos,
                 ));
@@ -506,7 +507,7 @@ impl Lexer {
             // ERROR_LEX: el carácter no inicia ningún patrón.
             otro => {
                 return Err(CompileError::new(
-                    "léxico",
+                    CodigoError::CaracterNoReconocido,
                     format!("carácter no reconocido {otro:?}"),
                     pos,
                 ));

@@ -1,7 +1,12 @@
-# Catálogo de errores de Resona
+# Diccionario de errores de Resona
 
-Lista de todos los errores que puede reportar el compilador hasta el momento.
-Se actualiza cada vez que una fase agrega un error nuevo.
+Lista de todos los errores que puede reportar el compilador hasta el momento, cada uno con su código: del 101 al
+199 son léxicos y del 201 al 299 sintácticos. Se actualiza cada vez que una fase agrega un error nuevo.
+
+En el código, el diccionario está en `src/diccionario.rs`: cada error que crean el analizador léxico y el sintáctico
+lleva su código (`CodigoError`). La pestaña **Errores** de la interfaz gráfica muestra el diccionario completo y
+marca en rojo los errores que aparecieron en el programa compilado, con su línea y columna. La prueba
+`diccionario_coincide_con_errores_md` revisa que cada código del diccionario esté en este archivo.
 
 | Fase | Estado |
 |---|---|
@@ -11,11 +16,11 @@ Se actualiza cada vez que una fase agrega un error nuevo.
 
 ## Cómo se reporta un error
 
-Cada error tiene **fase**, **mensaje** y **posición** (línea:columna, desde 1). La línea de comandos lo muestra
-con la línea del programa y un `^` bajo la columna:
+Cada error tiene **código**, **fase**, **mensaje** y **posición** (línea:columna, desde 1). La línea de comandos lo
+muestra con su código, la línea del programa y un `^` bajo la columna:
 
 ```
-error léxico: '&' suelto no es un operador; ¿quisiste escribir '&&'?
+error léxico 102: '&' suelto no es un operador; ¿quisiste escribir '&&'?
   --> ejemplos/error_lexico.res:5:24
    |
   5|   si (p1.desp > 0.05 m & p2.desp > 1 m) { alerta "sin cerrar; }
@@ -55,15 +60,15 @@ Reglas de la fase léxica:
 
 ## Errores léxicos
 
-| # | Mensaje | Causa | Ejemplo | Posición que se reporta |
+| Código | Mensaje | Causa | Ejemplo | Posición que se reporta |
 |---|---|---|---|---|
-| 1 | `carácter no reconocido 'X'` | Carácter que no inicia ningún patrón del lenguaje | `500 @ kg`, `masa año`, `#` | El carácter |
-| 2 | `'&' suelto no es un operador; ¿quisiste escribir '&&'?` | `&` sin otro `&` después | `a & b` | El `&` |
-| 3 | `'\|' suelto no es un operador; ¿quisiste escribir '\|\|'?` | `\|` sin otro `\|` después | `a \| b` | El `\|` |
-| 4 | `cadena sin cerrar: falta la comilla '"' antes del fin de la línea` | La cadena llega al fin de línea o de archivo sin `"` de cierre | `alerta "limite;` | La comilla de apertura |
-| 5 | `escape inválido '\X': solo se permiten \n, \t, \" y \\` | Barra invertida seguida de otro carácter | `"ab\qcd"` | La `\` |
-| 6 | `el número entero 'N' es demasiado grande` | El entero no cabe en 64 bits (máx. 9223372036854775807) | `99999999999999999999` | Inicio del número |
-| 7 | `el número real 'N' está fuera de rango` | El real es infinito al convertirlo a `f64` | `1e999`, `1.5e400` | Inicio del número |
+| 101 | `carácter no reconocido 'X'` | Carácter que no inicia ningún patrón del lenguaje | `500 @ kg`, `masa año`, `#` | El carácter |
+| 102 | `'&' suelto no es un operador; ¿quisiste escribir '&&'?` | `&` sin otro `&` después | `a & b` | El `&` |
+| 103 | `'\|' suelto no es un operador; ¿quisiste escribir '\|\|'?` | `\|` sin otro `\|` después | `a \| b` | El `\|` |
+| 104 | `cadena sin cerrar: falta la comilla '"' antes del fin de la línea` | La cadena llega al fin de línea o de archivo sin `"` de cierre | `alerta "limite;` | La comilla de apertura |
+| 105 | `escape inválido '\X': solo se permiten \n, \t, \" y \\` | Barra invertida seguida de otro carácter | `"ab\qcd"` | La `\` |
+| 106 | `el número entero 'N' es demasiado grande` | El entero no cabe en 64 bits (máx. 9223372036854775807) | `99999999999999999999` | Inicio del número |
+| 107 | `el número real 'N' está fuera de rango` | El real es infinito al convertirlo a `f64` | `1e999`, `1.5e400` | Inicio del número |
 
 ### Detalles
 
@@ -109,7 +114,7 @@ Reglas de la fase sintáctica:
   analizando, para reportar todos los errores del archivo. Los puntos seguros son: después de un `;`, antes de una
   palabra que inicia sentencia (`masa`, `resorte`, `amortiguador`, `si`, `simular`, `alerta`), antes de una `}`, y
   después del bloque `{ ... }` de un `si` cuya cabecera se rompió (se salta entero, contando las llaves anidadas).
-- El token culpable **no** se consume, para que el `^` apunte a él. La excepción es el `;` que falta (error 5).
+- El token culpable **no** se consume, para que el `^` apunte a él. La excepción es el `;` que falta (error 205).
 - Si hubo errores, no se construye el árbol sintáctico.
 
 ### Sin errores en cascada
@@ -159,19 +164,19 @@ una vez y el compilador reporta dos o más errores. El parser los evita con esta
 Las pruebas `error_una_equivocacion_da_un_solo_error` y `error_varios_errores_reales_se_reportan_todos` fijan las dos
 cosas.
 
-| # | Mensaje | Causa | Ejemplo | Posición que se reporta |
+| Código | Mensaje | Causa | Ejemplo | Posición que se reporta |
 |---|---|---|---|---|
-| 1 | `se esperaba X, pero se encontró Y` | Falta un token que la regla exige en ese lugar | `masa p2 400 kg;` (falta `=`) | El token encontrado |
-| 2 | `el programa debe empezar con 'sistema', pero se encontró Y` | El archivo no empieza con `sistema` (o está vacío) | `masa p1 = 1 kg;` | El primer token |
-| 3 | `se esperaba un elemento del sistema ('masa', 'resorte', 'amortiguador', 'si' o 'simular'), pero se encontró Y` | Una sentencia del sistema empieza con un token que no inicia ningún elemento | `= 3;` | El token encontrado |
-| 4 | `'alerta' solo puede ir dentro de un bloque 'si'` | `alerta` directo en el sistema | `alerta "x";` | `alerta` |
-| 5 | `falta ';' al final de la sentencia (después venía Y)` | Sentencia sin `;` | `masa p1 = 500 kg` | Justo después del último token de la sentencia |
-| 6 | `se esperaba una expresión (un número, un nombre o '('), pero se encontró Y` | Falta un valor donde va una expresión | `= * 900 N*s/m` | El token encontrado |
-| 7 | `no se pueden encadenar comparaciones; usa '&&' (por ejemplo 'a < b && b < c')` | Dos operadores relacionales seguidos | `0 m < p1.desp < 1 m` | El segundo operador |
-| 8 | `falta '}' para cerrar X abierto en la línea N (se encontró Y)` | Un bloque (`sistema` o `si`) no se cerró | `si (...) { alerta "a";` y luego `masa ...` | Lo que se encontró en lugar de `}` |
-| 9 | `se esperaba el fin del archivo (solo puede haber un sistema por archivo), pero se encontró Y` | Hay algo después de la `}` del sistema | `sistema Otro { }` | El primer token sobrante |
-| 10 | `hay demasiados niveles anidados (el máximo es 64: paréntesis, signos o bloques 'si' uno dentro de otro)` | Más de 64 niveles de `(`, `-`, `!`, `^` o `si` dentro de `si` | 65 paréntesis: `((((...1...))))` | El primer token del nivel 65 |
-| 11 | `la sentencia tiene demasiados operadores (el máximo es 256)` | Más de 256 operadores en una sola sentencia | `1+1+1+...` con 257 `+` | El operador 257 |
+| 201 | `se esperaba X, pero se encontró Y` | Falta un token que la regla exige en ese lugar | `masa p2 400 kg;` (falta `=`) | El token encontrado |
+| 202 | `el programa debe empezar con 'sistema', pero se encontró Y` | El archivo no empieza con `sistema` (o está vacío) | `masa p1 = 1 kg;` | El primer token |
+| 203 | `se esperaba un elemento del sistema ('masa', 'resorte', 'amortiguador', 'si' o 'simular'), pero se encontró Y` | Una sentencia del sistema empieza con un token que no inicia ningún elemento | `= 3;` | El token encontrado |
+| 204 | `'alerta' solo puede ir dentro de un bloque 'si'` | `alerta` directo en el sistema | `alerta "x";` | `alerta` |
+| 205 | `falta ';' al final de la sentencia (después venía Y)` | Sentencia sin `;` | `masa p1 = 500 kg` | Justo después del último token de la sentencia |
+| 206 | `se esperaba una expresión (un número, un nombre o '('), pero se encontró Y` | Falta un valor donde va una expresión | `= * 900 N*s/m` | El token encontrado |
+| 207 | `no se pueden encadenar comparaciones; usa '&&' (por ejemplo 'a < b && b < c')` | Dos operadores relacionales seguidos | `0 m < p1.desp < 1 m` | El segundo operador |
+| 208 | `falta '}' para cerrar X abierto en la línea N (se encontró Y)` | Un bloque (`sistema` o `si`) no se cerró | `si (...) { alerta "a";` y luego `masa ...` | Lo que se encontró en lugar de `}` |
+| 209 | `se esperaba el fin del archivo (solo puede haber un sistema por archivo), pero se encontró Y` | Hay algo después de la `}` del sistema | `sistema Otro { }` | El primer token sobrante |
+| 210 | `hay demasiados niveles anidados (el máximo es 64: paréntesis, signos o bloques 'si' uno dentro de otro)` | Más de 64 niveles de `(`, `-`, `!`, `^` o `si` dentro de `si` | 65 paréntesis: `((((...1...))))` | El primer token del nivel 65 |
+| 211 | `la sentencia tiene demasiados operadores (el máximo es 256)` | Más de 256 operadores en una sola sentencia | `1+1+1+...` con 257 `+` | El operador 257 |
 
 `Y` es el lexema del token entre comillas (`'masa'`), o `el fin del archivo`.
 
@@ -230,7 +235,7 @@ No son errores de compilación: indican un problema al leer o escribir el archiv
 
 ## Dónde probarlos
 
-- `ejemplos/error_lexico.res` produce los 7 tipos de error léxico (8 errores en total, porque el tipo 1 aparece
+- `ejemplos/error_lexico.res` produce los 7 tipos de error léxico (8 errores en total, porque el 101 aparece
   dos veces: `@` y `#`):
 
   ```
@@ -238,14 +243,14 @@ No son errores de compilación: indican un problema al leer o escribir el archiv
   ```
 
 - `ejemplos/error_sintactico.res` produce 11 errores sintácticos, uno por cada línea incorrecta, y cubre los
-  errores 1, 3, 4, 5, 6, 7, 8 y 9 (el 1 aparece cuatro veces: `'='`, `'y'`, `'paso'` y `'alerta' o 'si'`). El
-  error 2 no cabe en el mismo archivo porque detiene el análisis; lo cubre la prueba `error_programa_sin_sistema`.
-  Los errores 10 y 11 necesitan programas enormes; los cubren `error_limite_de_anidamiento` y
+  errores 201, 203, 204, 205, 206, 207, 208 y 209 (el 201 aparece cuatro veces: `'='`, `'y'`, `'paso'` y `'alerta' o 'si'`). El
+  error 202 no cabe en el mismo archivo porque detiene el análisis; lo cubre la prueba `error_programa_sin_sistema`.
+  Los errores 210 y 211 necesitan programas enormes; los cubren `error_limite_de_anidamiento` y
   `error_limite_de_operadores`.
 
   ```
   cargo run -- ejemplos/error_sintactico.res
   ```
 
-- En la interfaz gráfica: **Ejemplos → Programa con errores léxicos** (o **sintácticos**) y luego **Compilar** (F5).
+- En la interfaz gráfica: presiona **Abrir**, elige `ejemplos/error_lexico.res` (o `error_sintactico.res`) y luego **Compilar** (F5). La pestaña **Errores** muestra el diccionario aunque no se haya compilado.
 - Pruebas automáticas: las que empiezan con `error_` en `tests/fases.rs`.
