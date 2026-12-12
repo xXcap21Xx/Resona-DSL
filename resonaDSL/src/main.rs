@@ -54,6 +54,16 @@ fn main() {
     let (tokens, errores) = lexer.analizar();
 
     if mode == Some("--tokens") {
+        // El valor de cada símbolo (`masa p1 = 500 kg`) sale del árbol, así
+        // que se corre también la fase sintáctica, solo para llenarlo. Si
+        // falla, la columna VALOR queda vacía y aquí no se reportan sus errores.
+        // `&& let Ok(..)`: se cumple si no hubo errores léxicos Y el parseo salió bien.
+        if errores.is_empty()
+            && let Ok(sistema) = Parser::new(tokens.clone()).parse()
+        {
+            lexer.simbolos.registrar_valores(&sistema);
+        }
+
         println!("TABLA DE TOKENS");
         println!("{:<9} {:<14} {:<16} ATRIBUTO", "LIN:COL", "LEXEMA", "TOKEN");
         for t in &tokens {
@@ -69,11 +79,19 @@ fn main() {
 
         println!();
         println!("TABLA DE SÍMBOLOS");
-        println!("{:<4} {:<14} {:<9} USOS", "#", "NOMBRE", "LIN:COL");
+        println!("{:<4} {:<14} {:<9} {:<5} VALOR", "#", "NOMBRE", "LIN:COL", "USOS");
         // `enumerate` entrega cada elemento junto con su número (desde 0).
         for (n, s) in lexer.simbolos.lista().iter().enumerate() {
             let lugar = format!("{}:{}", s.pos.line, s.pos.col);
-            println!("{:<4} {:<14} {:<9} {}", n + 1, s.nombre, lugar, s.usos);
+            let valor = s.valor.as_deref().unwrap_or("-");
+            println!(
+                "{:<4} {:<14} {:<9} {:<5} {}",
+                n + 1,
+                s.nombre,
+                lugar,
+                s.usos,
+                valor
+            );
         }
         // La tabla se muestra aunque haya errores, para ver los ERROR_LEX;
         // después se explican uno por uno.

@@ -376,6 +376,90 @@ fn simbolos_guarda_cada_identificador_una_vez() {
     assert_eq!(tabla, vec![("p1", 1, 6, 2), ("p2", 2, 6, 2), ("k", 3, 9, 1)]);
 }
 
+/// (nombre, valor) de cada símbolo después de las fases léxica y sintáctica.
+fn valores(src: &str) -> Vec<(String, Option<String>)> {
+    let mut lexer = Lexer::new(src);
+    let tokens = lexer.tokenize().unwrap();
+    if let Ok(sistema) = Parser::new(tokens).parse() {
+        lexer.simbolos.registrar_valores(&sistema);
+    }
+    lexer
+        .simbolos
+        .lista()
+        .iter()
+        .map(|s| (s.nombre.clone(), s.valor.clone()))
+        .collect()
+}
+
+#[test]
+fn simbolos_guardan_el_valor_de_su_declaracion() {
+    let tabla = valores(include_str!("../ejemplos/ok_edificio.res"));
+    let esperado = [
+        ("Edificio", None), // el nombre del sistema no tiene valor
+        ("p1", Some("500 kg")),
+        ("p2", Some("400 kg")),
+        ("k1", Some("250000 N/m")), // 2.5e5 ya convertido a número
+        ("k2", Some("180000 N/m")),
+        ("c1", Some("900 N*s/m")),
+        ("desp", None), // propiedad, no se declara
+    ];
+    let esperado: Vec<(String, Option<String>)> = esperado
+        .iter()
+        .map(|(n, v)| (n.to_string(), v.map(String::from)))
+        .collect();
+    assert_eq!(tabla, esperado);
+}
+
+#[test]
+fn simbolos_sin_valor_si_hay_errores_sintacticos() {
+    // Falta el ';' después de 500 kg: no hay árbol, así que no hay valores.
+    let tabla = valores("sistema S { masa p1 = 500 kg }");
+    assert!(tabla.iter().all(|(_, valor)| valor.is_none()));
+}
+
+#[test]
+fn simbolos_valor_redeclarado_conserva_el_primero() {
+    let tabla = valores("sistema S { masa p1 = 1 kg; masa p1 = 2 kg; }");
+    assert_eq!(tabla[1], ("p1".to_string(), Some("1 kg".to_string())));
+}
+
+/// El valor se escribe como en el código, con paréntesis solo donde hacen
+/// falta: al volver a analizarlo debe salir el mismo árbol.
+#[test]
+fn infijo_reproduce_la_expresion() {
+    let casos = [
+        "500 kg",
+        "2 * 500 kg + 3 kg",
+        "2 * (500 kg + 3 kg)",
+        "10 - 4 - 3",
+        "10 - (4 - 3)",
+        "2 ^ 3 ^ 2",
+        "(2 ^ 3) ^ 2",
+        "-2 ^ 2",
+        "(-2) ^ 2",
+        "p1.desp / 9.81 m/s^2",
+    ];
+    for caso in casos {
+        let s = sistema(&format!("sistema S {{ masa x = {caso}; }}"));
+        let Elemento::Masa { valor, .. } = &s.elementos[0] else {
+            panic!("se esperaba una masa");
+        };
+        assert_eq!(valor.infijo(), caso);
+    }
+}
+
+#[test]
+fn infijo_de_condiciones() {
+    let casos = ["a < b && !(c || d)", "!a < b", "(a < b) == c", "-(a + b) > 0"];
+    for caso in casos {
+        let s = sistema(&format!("sistema S {{ si ({caso}) {{ }} }}"));
+        let Elemento::Si(si) = &s.elementos[0] else {
+            panic!("se esperaba un si");
+        };
+        assert_eq!(si.condicion.infijo(), caso);
+    }
+}
+
 // ---------- fase sintáctica: ayudantes ----------
 
 /// Analiza `src` (léxico + sintáctico). Falla si hay cualquier error.

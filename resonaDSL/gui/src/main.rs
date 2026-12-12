@@ -59,7 +59,11 @@ fn analizar(codigo: &str) -> Analisis {
     let mut arbol = None;
     if errores.is_empty() {
         match Parser::new(tokens.clone()).parse() {
-            Ok(sistema) => arbol = Some(sistema.arbol()),
+            Ok(sistema) => {
+                // Con el árbol ya se conoce el valor de cada símbolo.
+                lexer.simbolos.registrar_valores(&sistema);
+                arbol = Some(sistema.arbol());
+            }
             Err(errs) => errores = errs,
         }
     }
@@ -687,7 +691,7 @@ impl ResonaApp {
                         .striped(true)
                         .spacing([18.0, 4.0])
                         .show(ui, |ui| {
-                            for titulo in ["#", "NOMBRE", "LÍN:COL", "USOS"] {
+                            for titulo in ["#", "NOMBRE", "LÍN:COL", "USOS", "VALOR"] {
                                 ui.strong(titulo);
                             }
                             ui.end_row();
@@ -697,6 +701,12 @@ impl ResonaApp {
                                 ui.monospace(s.nombre.as_str());
                                 ui.monospace(format!("{}:{}", s.pos.line, s.pos.col));
                                 ui.monospace(format!("{}", s.usos));
+                                // Sin valor: el nombre del sistema, una propiedad
+                                // como `desp`, o hubo errores sintácticos.
+                                match &s.valor {
+                                    Some(valor) => ui.monospace(valor.as_str()),
+                                    None => ui.weak("—"),
+                                };
                                 ui.end_row();
                             }
                         });

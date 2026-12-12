@@ -130,6 +130,90 @@ impl OpBinario {
             OpBinario::O => "||",
         }
     }
+
+    /// Nivel de precedencia según la escalera de la gramática: entre más
+    /// alto, más fuerte se liga. Los niveles 3 (`!`), 7 (`-x`) y 9 (números
+    /// y nombres) los usa `Expr::precedencia`.
+    fn precedencia(self) -> u8 {
+        match self {
+            OpBinario::O => 1,
+            OpBinario::Y => 2,
+            OpBinario::Igual
+            | OpBinario::Distinto
+            | OpBinario::Menor
+            | OpBinario::MenorIgual
+            | OpBinario::Mayor
+            | OpBinario::MayorIgual => 4,
+            OpBinario::Suma | OpBinario::Resta => 5,
+            OpBinario::Mult | OpBinario::Div => 6,
+            OpBinario::Pot => 8,
+        }
+    }
+}
+
+impl Expr {
+    /// Nivel de precedencia de la expresión completa (ver `OpBinario::precedencia`).
+    fn precedencia(&self) -> u8 {
+        match self {
+            Expr::Binario { op, .. } => op.precedencia(),
+            Expr::Unario { op: OpUnario::No, .. } => 3,
+            Expr::Unario {
+                op: OpUnario::Negativo,
+                ..
+            } => 7,
+            Expr::Numero { .. } | Expr::Var { .. } | Expr::Propiedad { .. } => 9,
+        }
+    }
+
+    /// Escribe la expresión como se escribiría en Resona: `500 kg`,
+    /// `2 * (p1.desp + 1 m)`. Solo pone paréntesis donde hacen falta para que
+    /// signifique lo mismo. Lo usa la tabla de símbolos para mostrar valores.
+    pub fn infijo(&self) -> String {
+        match self {
+            Expr::Numero { valor, unidad, .. } => {
+                if unidad.is_empty() {
+                    format!("{valor}")
+                } else {
+                    format!("{valor} {}", texto_unidad(unidad))
+                }
+            }
+            Expr::Var { .. } | Expr::Propiedad { .. } => self.to_string(),
+            Expr::Unario { op, expr, .. } => {
+                let signo = match op {
+                    OpUnario::Negativo => "-",
+                    OpUnario::No => "!",
+                };
+                let parentesis = expr.precedencia() < self.precedencia();
+                format!("{signo}{}", expr.infijo_hijo(parentesis))
+            }
+            Expr::Binario { op, izq, der, .. } => {
+                let p = op.precedencia();
+                // Un hijo que se liga más débil que el operador va entre paréntesis.
+                // Con la misma precedencia depende de la asociatividad:
+                // `^` agrupa a la derecha, las comparaciones no se encadenan
+                // (`a < b < c` es error) y los demás agrupan a la izquierda.
+                let comparacion = p == OpBinario::Igual.precedencia();
+                let igual_izq = *op == OpBinario::Pot || comparacion;
+                let igual_der = *op != OpBinario::Pot;
+                let par_izq = izq.precedencia() < p || (izq.precedencia() == p && igual_izq);
+                let par_der = der.precedencia() < p || (der.precedencia() == p && igual_der);
+                format!(
+                    "{} {} {}",
+                    izq.infijo_hijo(par_izq),
+                    op.simbolo(),
+                    der.infijo_hijo(par_der)
+                )
+            }
+        }
+    }
+
+    fn infijo_hijo(&self, parentesis: bool) -> String {
+        if parentesis {
+            format!("({})", self.infijo())
+        } else {
+            self.infijo()
+        }
+    }
 }
 
 /// Una expresión. Los hijos van en `Box` porque un `enum` que se contiene a
