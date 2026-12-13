@@ -58,12 +58,10 @@ fn analizar(codigo: &str) -> Analisis {
     // (igual que en la línea de comandos).
     let mut arbol = None;
     if errores.is_empty() {
-        match Parser::new(tokens.clone()).parse() {
-            Ok(sistema) => {
-                // Con el árbol ya se conoce el valor de cada símbolo.
-                lexer.simbolos.registrar_valores(&sistema);
-                arbol = Some(sistema.arbol());
-            }
+        // `analizar` además completa la tabla de símbolos con la categoría
+        // de cada símbolo y el valor de cada declaración.
+        match Parser::new(tokens.clone()).analizar(&mut lexer.simbolos) {
+            Ok(sistema) => arbol = Some(sistema.arbol()),
             Err(errs) => errores = errs,
         }
     }
@@ -655,7 +653,7 @@ impl ResonaApp {
                         .striped(true)
                         .spacing([18.0, 4.0])
                         .show(ui, |ui| {
-                            for titulo in ["LÍN:COL", "LEXEMA", "TOKEN", "ATRIBUTO"] {
+                            for titulo in ["LÍN:COL", "LEXEMA", "TOKEN", "ATRIBUTO", "ACCIÓN"] {
                                 ui.strong(titulo);
                             }
                             ui.end_row();
@@ -668,6 +666,7 @@ impl ResonaApp {
                                         .color(color_token(&t.kind)),
                                 );
                                 ui.monospace(t.kind.atributo());
+                                ui.label(t.kind.accion());
                                 ui.end_row();
                             }
                         });
@@ -691,7 +690,7 @@ impl ResonaApp {
                         .striped(true)
                         .spacing([18.0, 4.0])
                         .show(ui, |ui| {
-                            for titulo in ["#", "NOMBRE", "LÍN:COL", "USOS", "VALOR"] {
+                            for titulo in ["#", "NOMBRE", "CATEGORÍA", "LÍNEA", "COLUMNA", "VALOR"] {
                                 ui.strong(titulo);
                             }
                             ui.end_row();
@@ -699,10 +698,11 @@ impl ResonaApp {
                             for (n, s) in analisis.simbolos.iter().enumerate() {
                                 ui.monospace(format!("{}", n + 1));
                                 ui.monospace(s.nombre.as_str());
-                                ui.monospace(format!("{}:{}", s.pos.line, s.pos.col));
-                                ui.monospace(format!("{}", s.usos));
-                                // Sin valor: el nombre del sistema, una propiedad
-                                // como `desp`, o hubo errores sintácticos.
+                                ui.monospace(s.categoria.as_str());
+                                ui.monospace(format!("{}", s.pos.line));
+                                ui.monospace(format!("{}", s.pos.col));
+                                // Solo las declaraciones (`masa p1 = 500 kg;`)
+                                // tienen valor, en la fila de su nombre.
                                 match &s.valor {
                                     Some(valor) => ui.monospace(valor.as_str()),
                                     None => ui.weak("—"),

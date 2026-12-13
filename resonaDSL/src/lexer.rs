@@ -20,7 +20,8 @@ pub struct Lexer {
     col: u32,
     /// `true` justo después de leer una cadena sin comilla de cierre.
     cadena_sin_cerrar: bool,
-    /// Tabla de símbolos: aquí se inserta cada identificador reconocido.
+    /// Tabla de símbolos: aquí se inserta cada identificador, número,
+    /// unidad y cadena reconocidos (ver `simbolos.rs`).
     pub simbolos: TablaSimbolos,
 }
 
@@ -153,7 +154,7 @@ impl Lexer {
             // q0 elige el subautómata según el primer carácter (sección 5.1).
             let resultado = match c {
                 '0'..='9' => self.number(inicio, pos),
-                c if es_letra(c) => Ok(self.word(inicio, pos)),
+                c if es_letra(c) => Ok(self.word(inicio)),
                 '"' => self.string(pos),
                 // q20 → q21: `//` inicia un comentario, que se descarta.
                 '/' if self.peek() == Some('/') => {
@@ -163,11 +164,22 @@ impl Lexer {
                 _ => self.symbol(c, pos),
             };
             match resultado {
-                Ok(kind) => tokens.push(Token {
-                    kind,
-                    lexema: self.lexema(inicio),
-                    pos,
-                }),
+                Ok(kind) => {
+                    let lexema = self.lexema(inicio);
+                    // Los identificadores, números, unidades y cadenas van a
+                    // la tabla de símbolos; las reservadas y la puntuación no.
+                    if matches!(
+                        kind,
+                        TokenKind::Id(_)
+                            | TokenKind::Entero(_)
+                            | TokenKind::Real(_)
+                            | TokenKind::Unidad(_)
+                            | TokenKind::Cadena(_)
+                    ) {
+                        self.simbolos.insertar(&lexema, kind.nombre(), pos);
+                    }
+                    tokens.push(Token { kind, lexema, pos });
+                }
                 // Se emite ERROR_LEX con lo que se alcanzó a leer, se guarda
                 // el mensaje y se sigue con el siguiente carácter.
                 Err(e) => {
@@ -383,18 +395,13 @@ impl Lexer {
     ///
     /// Primero se lee la palabra completa y después se busca en la tabla de
     /// reservadas. Por eso `entrada` es un ID aunque empiece con `entre`.
-    fn word(&mut self, inicio: usize, pos: Pos) -> TokenKind {
+    fn word(&mut self, inicio: usize) -> TokenKind {
         while self.peek().is_some_and(|c| es_letra(c) || c.is_ascii_digit()) {
             self.advance();
         }
         let texto = self.lexema(inicio);
-        match keyword(&texto) {
-            Some(reservada) => reservada,
-            None => {
-                self.simbolos.insertar(&texto, pos);
-                TokenKind::Id(texto)
-            }
-        }
+        // Si es ID, `analizar_crudo` lo inserta en la tabla de símbolos.
+        keyword(&texto).unwrap_or(TokenKind::Id(texto))
     }
 
     // ---------- q24 a q26: cadenas ----------

@@ -1,25 +1,49 @@
 //! Tabla de símbolos.
 //!
-//! Según la especificación, cada vez que el analizador léxico reconoce un
-//! `ID` inserta su lexema aquí: el nombre, dónde apareció por primera vez y
-//! cuántas veces se usa. El valor todavía no se conoce en esa fase; se
-//! agrega después del análisis sintáctico con `registrar_valores`, que
-//! recorre el árbol buscando las declaraciones (`masa p1 = 500 kg;`).
+//! Tiene **una fila por cada aparición** de un símbolo del programa: cada
+//! identificador, número, unidad y cadena, con su línea y columna. Las
+//! palabras reservadas y la puntuación no entran: esas solo están en la
+//! tabla de tokens.
+//!
+//! Se llena en dos pasos:
+//! 1. **Fase léxica.** Según la especificación, el analizador léxico inserta
+//!    aquí cada lexema que reconoce. En ese momento solo sabe qué token es,
+//!    así que esa es su categoría provisional (`ID`, `ENTERO`, `UNIDAD`...).
+//! 2. **Fase sintáctica.** El parser sí sabe para qué sirve cada símbolo,
+//!    porque sabe en qué regla de la gramática está: `p1` después de `masa`
+//!    es una masa declarada; después de `entre` es una masa conectada. Con
+//!    eso cambia la categoría (`clasificar`) y anota el valor de cada
+//!    declaración (`masa p1 = 500 kg;` → `500 kg`).
+//!
+//! Si el análisis sintáctico se detiene por un error, lo que no alcanzó a
+//! leer se queda con la categoría de la fase léxica.
 
-use crate::ast::{Elemento, Sistema};
 use crate::token::Pos;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Simbolo {
+    /// El lexema tal como se escribió: `p1`, `2.5e5`, `kg`, `"limite"`.
     pub nombre: String,
-    /// Posición de la primera aparición.
+    /// Para qué sirve en el programa: `Masa_Declarada`, `Valor_Resorte`, ...
+    /// Antes de la fase sintáctica es el nombre del token (`ID`, `REAL`, ...).
+    pub categoria: String,
+    /// Dónde aparece.
     pub pos: Pos,
-    /// Cuántas veces aparece en el programa.
-    pub usos: u32,
-    /// Valor asignado en su declaración, escrito como en el código
-    /// (`500 kg`, `900 N*s/m`). `None` si el símbolo no tiene valor (el
-    /// nombre del sistema, una propiedad como `desp`) o si todavía no se
-    /// hizo el análisis sintáctico.
+    /// Valor asignado en la declaración, escrito como en el código
+    /// (`500 kg`, `900 N*s/m`). Solo lo tienen las masas, resortes y
+    /// amortiguadores en la línea donde se declaran, y el nombre del sistema,
+    /// cuyo valor es lo que contiene (`2 masas, 2 resortes, 1 amortiguador`).
+    pub valor: Option<String>,
+}
+
+/// Lo que la fase sintáctica descubre de un símbolo: su papel y, si es una
+/// declaración, su valor. El parser las junta mientras analiza y al final
+/// se aplican a la tabla con `TablaSimbolos::clasificar`.
+#[derive(Debug, Clone)]
+pub struct Clasificacion {
+    /// Posición del símbolo; con ella se encuentra su fila en la tabla.
+    pub pos: Pos,
+    pub categoria: &'static str,
     pub valor: Option<String>,
 }
 
@@ -31,47 +55,28 @@ pub struct TablaSimbolos {
 }
 
 impl TablaSimbolos {
-    /// Inserta el identificador si es nuevo; si ya existía, solo cuenta el uso.
-    pub fn insertar(&mut self, nombre: &str, pos: Pos) {
-        for simbolo in &mut self.simbolos {
-            if simbolo.nombre == nombre {
-                simbolo.usos += 1;
-                return;
-            }
-        }
+    /// Agrega una aparición. `token` es el nombre del token (`ID`, `REAL`,
+    /// ...), que sirve de categoría hasta que el parser la cambie.
+    pub fn insertar(&mut self, nombre: &str, token: &str, pos: Pos) {
         self.simbolos.push(Simbolo {
             nombre: String::from(nombre),
+            categoria: String::from(token),
             pos,
-            usos: 1,
             valor: None,
         });
     }
 
-    /// Recorre el árbol sintáctico y anota el valor de cada masa, resorte y
-    /// amortiguador declarado. Se llama solo si el análisis sintáctico salió bien.
-    pub fn registrar_valores(&mut self, sistema: &Sistema) {
-        for elemento in &sistema.elementos {
-            // `|` junta los tres casos: los tres tienen `nombre` y `valor`.
-            let (nombre, valor) = match elemento {
-                Elemento::Masa { nombre, valor, .. }
-                | Elemento::Resorte { nombre, valor, .. }
-                | Elemento::Amortiguador { nombre, valor, .. } => (nombre, valor),
-                // `si` y `simular` no declaran nombres.
-                Elemento::Si(_) | Elemento::Simular { .. } => continue,
-            };
-            self.asignar_valor(nombre, valor.infijo());
-        }
-    }
-
-    /// Guarda el valor del símbolo `nombre`. Si se declaró dos veces se queda
-    /// el de la primera declaración, igual que la posición.
-    fn asignar_valor(&mut self, nombre: &str, valor: String) {
-        for simbolo in &mut self.simbolos {
-            if simbolo.nombre == nombre {
-                if simbolo.valor.is_none() {
-                    simbolo.valor = Some(valor);
+    /// Aplica lo que descubrió la fase sintáctica. Cada aparición tiene una
+    /// posición distinta, así que la posición basta para encontrar su fila.
+    pub fn clasificar(&mut self, clasificaciones: &[Clasificacion]) {
+        for c in clasificaciones {
+            // `iter_mut().find(...)`: la primera fila que cumple la condición,
+            // para poder modificarla. `if let Some(..)`: si se encontró.
+            if let Some(simbolo) = self.simbolos.iter_mut().find(|s| s.pos == c.pos) {
+                simbolo.categoria = String::from(c.categoria);
+                if c.valor.is_some() {
+                    simbolo.valor = c.valor.clone();
                 }
-                return;
             }
         }
     }

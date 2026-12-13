@@ -125,6 +125,32 @@ impl TokenKind {
             _ => String::from("—"),
         }
     }
+
+    /// Lo que hace el analizador léxico al reconocer este token: la columna
+    /// «Acción» de la tabla de tokens de la especificación (sección 3).
+    pub fn accion(&self) -> String {
+        match self {
+            TokenKind::Unidad(_) | TokenKind::OpArit(_) => {
+                format!("Emitir {} con el símbolo como atributo", self.nombre())
+            }
+            TokenKind::OpRel(_) | TokenKind::OpLog(_) => {
+                format!("Emitir {} con el operador como atributo", self.nombre())
+            }
+            TokenKind::Id(_) => String::from(
+                "Consultar la tabla de reservadas; si no está, emitir ID e insertar el lexema en la tabla de símbolos",
+            ),
+            TokenKind::Entero(_) => String::from("Convertir a entero y emitir ENTERO"),
+            TokenKind::Real(_) => String::from("Convertir a real y emitir REAL"),
+            TokenKind::Cadena(_) => String::from("Quitar las comillas, resolver los escapes y emitir CADENA"),
+            TokenKind::ErrorLex => {
+                String::from("Reportar error con línea y columna y seguir con el siguiente carácter")
+            }
+            // EOF no está en la especificación; lo agrega el analizador.
+            TokenKind::Eof => String::from("Emitir EOF para avisar a la fase sintáctica"),
+            // Palabras reservadas, `=` y delimitadores: solo se emiten.
+            _ => format!("Emitir {}", self.nombre()),
+        }
+    }
 }
 
 /// Un token completo: su clase, el lexema original y dónde empieza.

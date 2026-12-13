@@ -360,67 +360,175 @@ fn error_lex_no_aparece_en_programas_validos() {
     assert!(tokens.iter().all(|t| t.kind != ErrorLex));
 }
 
+/// La columna ACCIÓN repite la tabla de tokens de la especificación (sección 3).
+#[test]
+fn accion_de_cada_token_sale_de_la_especificacion() {
+    let casos = [
+        (PrMasa, "Emitir PR_MASA"),
+        (Unidad("kg".into()), "Emitir UNIDAD con el símbolo como atributo"),
+        (
+            Id("p1".into()),
+            "Consultar la tabla de reservadas; si no está, emitir ID e insertar el lexema en la tabla de símbolos",
+        ),
+        (Entero(10), "Convertir a entero y emitir ENTERO"),
+        (Real(0.05), "Convertir a real y emitir REAL"),
+        (
+            Cadena("limite".into()),
+            "Quitar las comillas, resolver los escapes y emitir CADENA",
+        ),
+        (OpArit('*'), "Emitir OP_ARIT con el símbolo como atributo"),
+        (OpRel(">".into()), "Emitir OP_REL con el operador como atributo"),
+        (OpLog("&&".into()), "Emitir OP_LOG con el operador como atributo"),
+        (OpAsig, "Emitir OP_ASIG"),
+        (PuntoComa, "Emitir PUNTOCOMA"),
+        (
+            ErrorLex,
+            "Reportar error con línea y columna y seguir con el siguiente carácter",
+        ),
+    ];
+    for (token, accion) in casos {
+        assert_eq!(token.accion(), accion, "acción de {}", token.nombre());
+    }
+}
+
 // ---------- tabla de símbolos ----------
 
 #[test]
-fn simbolos_guarda_cada_identificador_una_vez() {
-    let mut lexer = Lexer::new("masa p1 = 1 kg;\nmasa p2 = 2 kg;\nresorte k entre p1 y p2 = 3 N/m;");
+fn simbolos_lexico_registra_cada_aparicion() {
+    let mut lexer = Lexer::new("masa p1 = 1 kg;\nresorte k entre p1 y suelo = 3 N/m;");
     lexer.tokenize().unwrap();
-    let tabla: Vec<(&str, u32, u32, u32)> = lexer
+    let tabla: Vec<(&str, &str, u32, u32)> = lexer
         .simbolos
         .lista()
         .iter()
-        .map(|s| (s.nombre.as_str(), s.pos.line, s.pos.col, s.usos))
+        .map(|s| (s.nombre.as_str(), s.categoria.as_str(), s.pos.line, s.pos.col))
         .collect();
-    // (nombre, línea, columna, usos); las reservadas y unidades no entran.
-    assert_eq!(tabla, vec![("p1", 1, 6, 2), ("p2", 2, 6, 2), ("k", 3, 9, 1)]);
+    // Una fila por aparición (p1 sale dos veces). Las reservadas y la
+    // puntuación no entran. Sin la fase sintáctica, la categoría es el token.
+    let esperado = vec![
+        ("p1", "ID", 1, 6),
+        ("1", "ENTERO", 1, 11),
+        ("kg", "UNIDAD", 1, 13),
+        ("k", "ID", 2, 9),
+        ("p1", "ID", 2, 17),
+        ("3", "ENTERO", 2, 30),
+        ("N", "UNIDAD", 2, 32),
+        ("m", "UNIDAD", 2, 34),
+    ];
+    assert_eq!(tabla, esperado);
 }
 
-/// (nombre, valor) de cada símbolo después de las fases léxica y sintáctica.
-fn valores(src: &str) -> Vec<(String, Option<String>)> {
+/// (nombre, categoría, valor) de cada símbolo después de las dos fases.
+fn simbolos(src: &str) -> Vec<(String, String, Option<String>)> {
     let mut lexer = Lexer::new(src);
     let tokens = lexer.tokenize().unwrap();
-    if let Ok(sistema) = Parser::new(tokens).parse() {
-        lexer.simbolos.registrar_valores(&sistema);
-    }
+    let _ = Parser::new(tokens).analizar(&mut lexer.simbolos);
     lexer
         .simbolos
         .lista()
         .iter()
-        .map(|s| (s.nombre.clone(), s.valor.clone()))
+        .map(|s| (s.nombre.clone(), s.categoria.clone(), s.valor.clone()))
+        .collect()
+}
+
+/// Convierte filas escritas con `&str` para compararlas con `simbolos`.
+fn filas(esperado: &[(&str, &str, Option<&str>)]) -> Vec<(String, String, Option<String>)> {
+    esperado
+        .iter()
+        .map(|(n, c, v)| (n.to_string(), c.to_string(), v.map(String::from)))
         .collect()
 }
 
 #[test]
-fn simbolos_guardan_el_valor_de_su_declaracion() {
-    let tabla = valores(include_str!("../ejemplos/ok_edificio.res"));
-    let esperado = [
-        ("Edificio", None), // el nombre del sistema no tiene valor
-        ("p1", Some("500 kg")),
-        ("p2", Some("400 kg")),
-        ("k1", Some("250000 N/m")), // 2.5e5 ya convertido a número
-        ("k2", Some("180000 N/m")),
-        ("c1", Some("900 N*s/m")),
-        ("desp", None), // propiedad, no se declara
-    ];
-    let esperado: Vec<(String, Option<String>)> = esperado
-        .iter()
-        .map(|(n, v)| (n.to_string(), v.map(String::from)))
-        .collect();
+fn simbolos_completos_del_edificio() {
+    let tabla = simbolos(include_str!("../ejemplos/ok_edificio.res"));
+    let esperado = filas(&[
+        (
+            "Edificio",
+            "Nombre_Sistema",
+            Some("2 masas, 2 resortes, 1 amortiguador"), // sin el si ni el simular
+        ),
+        ("p1", "Masa_Declarada", Some("500 kg")),
+        ("500", "Valor_Masa", None),
+        ("kg", "Unidad", None),
+        ("p2", "Masa_Declarada", Some("400 kg")),
+        ("400", "Valor_Masa", None),
+        ("kg", "Unidad", None),
+        ("k1", "Resorte_Declarado", Some("250000 N/m")), // 2.5e5 ya convertido
+        ("p1", "Masa_Conectada", None),
+        ("2.5e5", "Valor_Resorte", None),
+        ("N", "Unidad", None),
+        ("m", "Unidad", None),
+        ("k2", "Resorte_Declarado", Some("180000 N/m")),
+        ("p1", "Masa_Conectada", None),
+        ("p2", "Masa_Conectada", None),
+        ("1.8e5", "Valor_Resorte", None),
+        ("N", "Unidad", None),
+        ("m", "Unidad", None),
+        ("c1", "Amortiguador_Declarado", Some("900 N*s/m")),
+        ("p1", "Masa_Conectada", None),
+        ("900", "Valor_Amortiguador", None),
+        ("N", "Unidad", None),
+        ("s", "Unidad", None),
+        ("m", "Unidad", None),
+        ("p1", "Variable_Usada", None),
+        ("desp", "Propiedad", None),
+        ("0.05", "Constante_Condicion", None),
+        ("m", "Unidad", None),
+        ("\"limite\"", "Mensaje_Alerta", None),
+        ("10", "Duracion_Simulacion", None),
+        ("s", "Unidad", None),
+        ("0.01", "Paso_Simulacion", None),
+        ("s", "Unidad", None),
+    ]);
     assert_eq!(tabla, esperado);
 }
 
 #[test]
-fn simbolos_sin_valor_si_hay_errores_sintacticos() {
-    // Falta el ';' después de 500 kg: no hay árbol, así que no hay valores.
-    let tabla = valores("sistema S { masa p1 = 500 kg }");
-    assert!(tabla.iter().all(|(_, valor)| valor.is_none()));
+fn simbolos_exponente_de_unidad() {
+    let tabla = simbolos("sistema S { masa x = 9.81 m/s^2; }");
+    assert_eq!(tabla[5], ("2".into(), "Exponente_Unidad".into(), None));
 }
 
 #[test]
-fn simbolos_valor_redeclarado_conserva_el_primero() {
-    let tabla = valores("sistema S { masa p1 = 1 kg; masa p1 = 2 kg; }");
-    assert_eq!(tabla[1], ("p1".to_string(), Some("1 kg".to_string())));
+fn simbolos_con_errores_se_clasifica_lo_que_se_alcanzo() {
+    // Falta el ';' después de 500 kg: la declaración no se completó, así que
+    // no hay valor, pero lo ya analizado sí tiene su categoría.
+    let tabla = simbolos("sistema S { masa p1 = 500 kg }");
+    let esperado = filas(&[
+        ("S", "Nombre_Sistema", None),
+        ("p1", "Masa_Declarada", None),
+        ("500", "Valor_Masa", None),
+        ("kg", "Unidad", None),
+    ]);
+    assert_eq!(tabla, esperado);
+}
+
+#[test]
+fn simbolos_cada_declaracion_guarda_su_valor() {
+    let tabla = simbolos("sistema S { masa p1 = 1 kg; masa p1 = 2 kg; }");
+    assert_eq!(tabla[1].2.as_deref(), Some("1 kg"));
+    assert_eq!(tabla[4].2.as_deref(), Some("2 kg"));
+}
+
+/// El valor del sistema cuenta sus elementos: singular con 1, y los que no
+/// aparecen se omiten.
+#[test]
+fn simbolos_valor_del_sistema_es_su_contenido() {
+    let valor_del_sistema = |src: &str| simbolos(src)[0].2.clone();
+    assert_eq!(
+        valor_del_sistema("sistema S { masa p = 1 kg; resorte k entre suelo y p = 2 N/m; }").as_deref(),
+        Some("1 masa, 1 resorte")
+    );
+    assert_eq!(
+        valor_del_sistema("sistema S { simular 1 s paso 0.1 s; }").as_deref(),
+        Some("sin elementos")
+    );
+    // Con errores (falta un ';') el conteo estaría incompleto: no se anota.
+    assert_eq!(
+        valor_del_sistema("sistema S { masa p = 1 kg masa q = 2 kg; }"),
+        None
+    );
 }
 
 /// El valor se escribe como en el código, con paréntesis solo donde hacen
@@ -437,6 +545,11 @@ fn infijo_reproduce_la_expresion() {
         "(2 ^ 3) ^ 2",
         "-2 ^ 2",
         "(-2) ^ 2",
+        "(2 kg) ^ 2", // sin paréntesis sería la unidad kg^2
+        "2 kg^2",
+        "2 ^ -3",
+        "2 ^ -3 ^ 2",
+        "2 ^ (a < b)",
         "p1.desp / 9.81 m/s^2",
     ];
     for caso in casos {

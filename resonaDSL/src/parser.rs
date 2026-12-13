@@ -21,6 +21,7 @@
 use crate::ast::{Accion, Elemento, Expr, FactorUnidad, Nodo, OpBinario, OpUnario, Si, Sistema};
 use crate::diccionario::CodigoError;
 use crate::error::CompileError;
+use crate::simbolos::{Clasificacion, TablaSimbolos};
 use crate::token::{Pos, Token, TokenKind};
 
 /// El resultado de analizar una regla: el nodo, o el error que lo impidió.
@@ -57,6 +58,12 @@ pub struct Parser {
     pedazo_sobrante: Option<usize>,
     /// `true` si la sentencia del último error era un `si` (ver `recuperar`).
     ultimo_fallo_si: bool,
+    /// El papel de cada símbolo que se va reconociendo; al final se pasa a
+    /// la tabla de símbolos (ver `analizar`).
+    clasificaciones: Vec<Clasificacion>,
+    /// Categoría de los números que aparezcan: depende de la sentencia donde
+    /// están (`Valor_Masa` dentro de `masa p1 = ...`).
+    contexto: &'static str,
 }
 
 impl Parser {
@@ -69,6 +76,8 @@ impl Parser {
             operadores: 0,
             pedazo_sobrante: None,
             ultimo_fallo_si: false,
+            clasificaciones: Vec::new(),
+            contexto: "Valor",
         }
     }
 
@@ -129,15 +138,39 @@ impl Parser {
         }
     }
 
-    /// Consume un identificador y devuelve su nombre.
-    fn expect_id(&mut self, que: &str) -> PResult<String> {
+    /// Consume un identificador y devuelve su nombre. `categoria` es su
+    /// papel en la tabla de símbolos (`Masa_Declarada`, `Propiedad`, ...).
+    fn expect_id(&mut self, que: &str, categoria: &'static str) -> PResult<String> {
         match self.peek().clone() {
             TokenKind::Id(nombre) => {
-                self.advance();
+                let pos = self.advance().pos;
+                self.clasificar(pos, categoria);
                 Ok(nombre)
             }
             _ => Err(self.error_esperaba(que)),
         }
+    }
+
+    // ---------- tabla de símbolos ----------
+
+    /// Anota el papel del símbolo que está en `pos`.
+    fn clasificar(&mut self, pos: Pos, categoria: &'static str) {
+        self.clasificaciones.push(Clasificacion {
+            pos,
+            categoria,
+            valor: None,
+        });
+    }
+
+    /// Anota el valor de una declaración completa en la fila de su nombre,
+    /// que está en `pos`: `500 kg` para `masa p1 = 500 kg;`, o el contenido
+    /// del sistema (`2 masas, 2 resortes, 1 amortiguador`) para su nombre.
+    fn anotar_valor(&mut self, pos: Pos, categoria: &'static str, valor: String) {
+        self.clasificaciones.push(Clasificacion {
+            pos,
+            categoria,
+            valor: Some(valor),
+        });
     }
 
     /// Consume el `;` que cierra una sentencia. Si falta, el error se marca
@@ -464,8 +497,18 @@ impl Parser {
     // ---------- programa y sistema ----------
 
     /// Analiza el programa completo. Devuelve el AST, o **todos** los errores.
-    pub fn parse(mut self) -> Result<Sistema, Vec<CompileError>> {
-        match self.programa() {
+    pub fn parse(self) -> Result<Sistema, Vec<CompileError>> {
+        self.analizar(&mut TablaSimbolos::default())
+    }
+
+    /// Igual que `parse`, pero además completa la tabla de símbolos de la
+    /// fase léxica con el papel de cada símbolo y el valor de cada
+    /// declaración. La tabla se completa aunque haya errores: lo que se
+    /// alcanzó a analizar queda clasificado.
+    pub fn analizar(mut self, tabla: &mut TablaSimbolos) -> Result<Sistema, Vec<CompileError>> {
+        let resultado = self.programa();
+        tabla.clasificar(&self.clasificaciones);
+        match resultado {
             Ok(sistema) if self.errors.is_empty() => Ok(sistema),
             Ok(_) => Err(self.errors),
             Err(e) => {
@@ -529,6 +572,7 @@ impl Parser {
             ));
         }
         let pos = self.advance().pos;
+        let nombre_pos = self.current().pos;
         // Si la cabecera está mal (`sistema {`, `sistema && {`, `sistema S`
         // sin `{`), se reporta y se sigue con los elementos de todas formas:
         // detenerse aquí escondería todos los errores del resto del archivo.
@@ -553,6 +597,11 @@ impl Parser {
             }
         }
         self.cerrar_bloque(&format!("el sistema '{nombre}'"), llave_pos)?;
+        // El valor del sistema es lo que contiene. Solo se anota si todo el
+        // bloque salió bien: con errores faltarían los elementos rotos.
+        if self.errors.is_empty() {
+            self.anotar_valor(nombre_pos, "Nombre_Sistema", contenido(&elementos));
+        }
         Ok(Sistema {
             nombre,
             elementos,
@@ -563,7 +612,7 @@ impl Parser {
     /// La parte `ID "{"` de la regla `sistema`. Devuelve el nombre y la
     /// posición de la `{`.
     fn cabecera_sistema(&mut self) -> PResult<(String, Pos)> {
-        let nombre = self.expect_id("el nombre del sistema después de 'sistema'")?;
+        let nombre = self.expect_id("el nombre del sistema después de 'sistema'", "Nombre_Sistema")?;
         let llave = self.expect(TokenKind::LlaveA, "'{' para abrir el sistema")?;
         Ok((nombre, llave.pos))
     }
@@ -646,21 +695,27 @@ impl Parser {
     /// masa = "masa" ID "=" expr ";"
     fn masa(&mut self) -> PResult<Elemento> {
         let pos = self.advance().pos; // "masa"
-        let nombre = self.expect_id("el nombre de la masa después de 'masa'")?;
+        let nombre_pos = self.current().pos;
+        let nombre = self.expect_id("el nombre de la masa después de 'masa'", "Masa_Declarada")?;
         self.expect(TokenKind::OpAsig, "'='")?;
+        self.contexto = "Valor_Masa";
         let valor = self.expr()?;
         self.expect_punto_coma()?;
+        self.anotar_valor(nombre_pos, "Masa_Declarada", valor.infijo());
         Ok(Elemento::Masa { nombre, valor, pos })
     }
 
     /// resorte = "resorte" ID conexion "=" expr ";"
     fn resorte(&mut self) -> PResult<Elemento> {
         let pos = self.advance().pos; // "resorte"
-        let nombre = self.expect_id("el nombre del resorte después de 'resorte'")?;
+        let nombre_pos = self.current().pos;
+        let nombre = self.expect_id("el nombre del resorte después de 'resorte'", "Resorte_Declarado")?;
         let (desde, hasta) = self.conexion()?;
         self.expect(TokenKind::OpAsig, "'='")?;
+        self.contexto = "Valor_Resorte";
         let valor = self.expr()?;
         self.expect_punto_coma()?;
+        self.anotar_valor(nombre_pos, "Resorte_Declarado", valor.infijo());
         Ok(Elemento::Resorte {
             nombre,
             desde,
@@ -673,11 +728,17 @@ impl Parser {
     /// amortiguador = "amortiguador" ID conexion "=" expr ";"
     fn amortiguador(&mut self) -> PResult<Elemento> {
         let pos = self.advance().pos; // "amortiguador"
-        let nombre = self.expect_id("el nombre del amortiguador después de 'amortiguador'")?;
+        let nombre_pos = self.current().pos;
+        let nombre = self.expect_id(
+            "el nombre del amortiguador después de 'amortiguador'",
+            "Amortiguador_Declarado",
+        )?;
         let (desde, hasta) = self.conexion()?;
         self.expect(TokenKind::OpAsig, "'='")?;
+        self.contexto = "Valor_Amortiguador";
         let valor = self.expr()?;
         self.expect_punto_coma()?;
+        self.anotar_valor(nombre_pos, "Amortiguador_Declarado", valor.infijo());
         Ok(Elemento::Amortiguador {
             nombre,
             desde,
@@ -706,6 +767,7 @@ impl Parser {
             }
             TokenKind::Id(nombre) => {
                 self.advance();
+                self.clasificar(tok.pos, "Masa_Conectada");
                 Ok(Nodo::Masa(nombre, tok.pos))
             }
             _ => Err(self.error_esperaba("'suelo' o el nombre de una masa")),
@@ -802,6 +864,7 @@ impl Parser {
     /// condición y la posición de la `{`.
     fn cabecera_si(&mut self) -> PResult<(Expr, Pos)> {
         self.expect(TokenKind::ParA, "'(' después de 'si'")?;
+        self.contexto = "Constante_Condicion";
         let condicion = self.condicion()?;
         self.expect(TokenKind::ParC, "')' para cerrar la condición")?;
         let llave = self.expect(TokenKind::LlaveA, "'{' para abrir el bloque del 'si'")?;
@@ -824,7 +887,8 @@ impl Parser {
         let pos = self.advance().pos; // "alerta"
         let mensaje = match self.peek().clone() {
             TokenKind::Cadena(texto) => {
-                self.advance();
+                let pos = self.advance().pos;
+                self.clasificar(pos, "Mensaje_Alerta");
                 texto
             }
             _ => return Err(self.error_esperaba("una cadena entre comillas después de 'alerta'")),
@@ -836,8 +900,10 @@ impl Parser {
     /// simular = "simular" expr "paso" expr ";"
     fn simular(&mut self) -> PResult<Elemento> {
         let pos = self.advance().pos; // "simular"
+        self.contexto = "Duracion_Simulacion";
         let duracion = self.expr()?;
         self.expect(TokenKind::PrPaso, "'paso'")?;
+        self.contexto = "Paso_Simulacion";
         let paso = self.expr()?;
         self.expect_punto_coma()?;
         Ok(Elemento::Simular { duracion, paso, pos })
@@ -985,14 +1051,17 @@ impl Parser {
         match tok.kind {
             TokenKind::Entero(n) => {
                 self.advance();
+                self.clasificar(tok.pos, self.contexto);
                 self.cantidad(n as f64, tok.pos)
             }
             TokenKind::Real(x) => {
                 self.advance();
+                self.clasificar(tok.pos, self.contexto);
                 self.cantidad(x, tok.pos)
             }
             TokenKind::Id(nombre) => {
                 self.advance();
+                self.clasificar(tok.pos, "Variable_Usada");
                 self.acceso(nombre, tok.pos)
             }
             TokenKind::ParA => {
@@ -1016,7 +1085,7 @@ impl Parser {
             return Ok(Expr::Var { nombre: objeto, pos });
         }
         self.advance(); // "."
-        let propiedad = self.expect_id("el nombre de una propiedad después de '.'")?;
+        let propiedad = self.expect_id("el nombre de una propiedad después de '.'", "Propiedad")?;
         Ok(Expr::Propiedad {
             objeto,
             propiedad,
@@ -1067,7 +1136,9 @@ impl Parser {
     /// `if a && let P = x`: la condición se cumple si `a` es verdadero y
     /// además `x` tiene la forma `P` (aquí, si el siguiente token es ENTERO).
     fn factor_u(&mut self, divide: bool) -> FactorUnidad {
-        let simbolo = match self.advance().kind {
+        let token = self.advance();
+        self.clasificar(token.pos, "Unidad");
+        let simbolo = match token.kind {
             TokenKind::Unidad(s) => s,
             _ => unreachable!("factor_u solo se llama cuando el token es UNIDAD"),
         };
@@ -1076,7 +1147,8 @@ impl Parser {
             && let TokenKind::Entero(n) = *self.peek2()
         {
             self.advance(); // "^"
-            self.advance(); // ENTERO
+            let pos = self.advance().pos; // ENTERO
+            self.clasificar(pos, "Exponente_Unidad");
             exponente = n;
         }
         FactorUnidad {
@@ -1111,6 +1183,42 @@ fn solo_del_sistema(kind: &TokenKind) -> bool {
 /// Palabras con las que empieza cualquier sentencia (elemento o acción).
 fn inicia_sentencia(kind: &TokenKind) -> bool {
     solo_del_sistema(kind) || matches!(kind, TokenKind::PrSi | TokenKind::PrAlerta)
+}
+
+/// Los elementos físicos de un sistema, contados: `2 masas, 2 resortes,
+/// 1 amortiguador`. Los `si` y `simular` no cuentan, porque no son partes
+/// de la estructura. Los que no aparecen se omiten.
+fn contenido(elementos: &[Elemento]) -> String {
+    let mut masas = 0;
+    let mut resortes = 0;
+    let mut amortiguadores = 0;
+    for elemento in elementos {
+        match elemento {
+            Elemento::Masa { .. } => masas += 1,
+            Elemento::Resorte { .. } => resortes += 1,
+            Elemento::Amortiguador { .. } => amortiguadores += 1,
+            Elemento::Si(_) | Elemento::Simular { .. } => {}
+        }
+    }
+    // (cantidad, singular, plural)
+    let conteos = [
+        (masas, "masa", "masas"),
+        (resortes, "resorte", "resortes"),
+        (amortiguadores, "amortiguador", "amortiguadores"),
+    ];
+    let mut partes = Vec::new();
+    for (n, singular, plural) in conteos {
+        match n {
+            0 => {}
+            1 => partes.push(format!("1 {singular}")),
+            _ => partes.push(format!("{n} {plural}")),
+        }
+    }
+    if partes.is_empty() {
+        String::from("sin elementos")
+    } else {
+        partes.join(", ")
+    }
 }
 
 /// Cómo se nombra un token en los mensajes: su lexema entre comillas.

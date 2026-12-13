@@ -152,6 +152,9 @@ impl OpBinario {
 }
 
 impl Expr {
+    /// Nivel del `-x`, la regla `unario` de la gramática.
+    const PRECEDENCIA_UNARIO: u8 = 7;
+
     /// Nivel de precedencia de la expresión completa (ver `OpBinario::precedencia`).
     fn precedencia(&self) -> u8 {
         match self {
@@ -160,7 +163,7 @@ impl Expr {
             Expr::Unario {
                 op: OpUnario::Negativo,
                 ..
-            } => 7,
+            } => Expr::PRECEDENCIA_UNARIO,
             Expr::Numero { .. } | Expr::Var { .. } | Expr::Propiedad { .. } => 9,
         }
     }
@@ -195,8 +198,20 @@ impl Expr {
                 let comparacion = p == OpBinario::Igual.precedencia();
                 let igual_izq = *op == OpBinario::Pot || comparacion;
                 let igual_der = *op != OpBinario::Pot;
-                let par_izq = izq.precedencia() < p || (izq.precedencia() == p && igual_izq);
-                let par_der = der.precedencia() < p || (der.precedencia() == p && igual_der);
+                let mut par_izq = izq.precedencia() < p || (izq.precedencia() == p && igual_izq);
+                let mut par_der = der.precedencia() < p || (der.precedencia() == p && igual_der);
+                if *op == OpBinario::Pot {
+                    // `(2 kg) ^ 2` necesita paréntesis: sin ellos, `2 kg ^ 2`
+                    // se lee como una sola cantidad con unidad `kg^2`.
+                    if let Expr::Numero { unidad, .. } = &**izq
+                        && !unidad.is_empty()
+                    {
+                        par_izq = true;
+                    }
+                    // A la derecha de `^` va un `unario` (`potencia = primario
+                    // [ "^" unario ]`), así que `2 ^ -3` no necesita paréntesis.
+                    par_der = der.precedencia() < Expr::PRECEDENCIA_UNARIO;
+                }
                 format!(
                     "{} {} {}",
                     izq.infijo_hijo(par_izq),

@@ -54,42 +54,48 @@ fn main() {
     let (tokens, errores) = lexer.analizar();
 
     if mode == Some("--tokens") {
-        // El valor de cada símbolo (`masa p1 = 500 kg`) sale del árbol, así
-        // que se corre también la fase sintáctica, solo para llenarlo. Si
-        // falla, la columna VALOR queda vacía y aquí no se reportan sus errores.
-        // `&& let Ok(..)`: se cumple si no hubo errores léxicos Y el parseo salió bien.
-        if errores.is_empty()
-            && let Ok(sistema) = Parser::new(tokens.clone()).parse()
-        {
-            lexer.simbolos.registrar_valores(&sistema);
+        // La categoría de cada símbolo (`Masa_Declarada`, `Valor_Masa`, ...)
+        // y su valor los conoce la fase sintáctica, así que también se corre,
+        // solo para completar la tabla. Sus errores aquí no se reportan; lo
+        // que no alcance a analizar se queda con la categoría léxica (`ID`, ...).
+        if errores.is_empty() {
+            // `let _ =`: el resultado (árbol o errores) no se usa aquí.
+            let _ = Parser::new(tokens.clone()).analizar(&mut lexer.simbolos);
         }
 
         println!("TABLA DE TOKENS");
-        println!("{:<9} {:<14} {:<16} ATRIBUTO", "LIN:COL", "LEXEMA", "TOKEN");
+        println!(
+            "{:<9} {:<14} {:<16} {:<14} ACCIÓN",
+            "LIN:COL", "LEXEMA", "TOKEN", "ATRIBUTO"
+        );
         for t in &tokens {
             let lugar = format!("{}:{}", t.pos.line, t.pos.col);
             println!(
-                "{:<9} {:<14} {:<16} {}",
+                "{:<9} {:<14} {:<16} {:<14} {}",
                 lugar,
                 t.lexema,
                 t.kind.nombre(),
-                t.kind.atributo()
+                t.kind.atributo(),
+                t.kind.accion()
             );
         }
 
         println!();
         println!("TABLA DE SÍMBOLOS");
-        println!("{:<4} {:<14} {:<9} {:<5} VALOR", "#", "NOMBRE", "LIN:COL", "USOS");
+        println!(
+            "{:<4} {:<14} {:<24} {:<6} {:<8} VALOR",
+            "#", "NOMBRE", "CATEGORÍA", "LÍNEA", "COLUMNA"
+        );
         // `enumerate` entrega cada elemento junto con su número (desde 0).
         for (n, s) in lexer.simbolos.lista().iter().enumerate() {
-            let lugar = format!("{}:{}", s.pos.line, s.pos.col);
             let valor = s.valor.as_deref().unwrap_or("-");
             println!(
-                "{:<4} {:<14} {:<9} {:<5} {}",
+                "{:<4} {:<14} {:<24} {:<6} {:<8} {}",
                 n + 1,
                 s.nombre,
-                lugar,
-                s.usos,
+                s.categoria,
+                s.pos.line,
+                s.pos.col,
                 valor
             );
         }
