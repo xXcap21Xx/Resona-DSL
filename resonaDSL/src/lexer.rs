@@ -47,6 +47,57 @@ fn es_letra(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
 
+/// Las palabras reservadas que se revisan en `reservada_incompleta`. Quedan
+/// fuera `si` y `y`: son tan cortas que quitarles letras deja una sola letra
+/// o nada, y una letra sola es un nombre válido.
+const RESERVADAS_LARGAS: [&str; 9] = [
+    "sistema",
+    "masa",
+    "resorte",
+    "amortiguador",
+    "entre",
+    "suelo",
+    "alerta",
+    "simular",
+    "paso",
+];
+
+/// Si `palabra` es una palabra reservada a la que le **faltan letras**,
+/// devuelve esa reservada: `rete` → `resorte`, `sitema` → `sistema`.
+///
+/// Cuenta como reservada incompleta si cumple todo esto:
+/// - solo tiene letras (un nombre con dígitos, como `p1`, es un ID normal);
+/// - empieza con la misma letra que la reservada;
+/// - se obtiene de la reservada **borrando** letras sin cambiar el orden de
+///   las que quedan (`rete` = `r e s o r t e` sin `s`, `o` ni `r`);
+/// - conserva más de la mitad de las letras (`re` no cuenta: son muy pocas
+///   para saber qué se quiso escribir).
+fn reservada_incompleta(palabra: &str) -> Option<&'static str> {
+    if !palabra.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    // `find`: la primera reservada que cumple la condición.
+    RESERVADAS_LARGAS.into_iter().find(|reservada| {
+        palabra.len() < reservada.len()
+            && palabra.len() * 2 > reservada.len()
+            && palabra.chars().next() == reservada.chars().next()
+            && es_subsecuencia(palabra, reservada)
+    })
+}
+
+/// ¿Se puede obtener `corta` borrando letras de `larga`? Se recorre `larga`
+/// una sola vez y se va tachando la siguiente letra pendiente de `corta`.
+fn es_subsecuencia(corta: &str, larga: &str) -> bool {
+    let mut pendientes = corta.chars().peekable();
+    for c in larga.chars() {
+        if pendientes.peek() == Some(&c) {
+            pendientes.next();
+        }
+    }
+    // Si se tacharon todas, `corta` estaba dentro de `larga` en orden.
+    pendientes.peek().is_none()
+}
+
 impl Lexer {
     pub fn new(src: &str) -> Self {
         Self {
@@ -154,7 +205,7 @@ impl Lexer {
             // q0 elige el subautómata según el primer carácter (sección 5.1).
             let resultado = match c {
                 '0'..='9' => self.number(inicio, pos),
-                c if es_letra(c) => Ok(self.word(inicio)),
+                c if es_letra(c) => self.word(inicio, pos),
                 '"' => self.string(pos),
                 // q20 → q21: `//` inicia un comentario, que se descarta.
                 '/' if self.peek() == Some('/') => {
@@ -166,18 +217,10 @@ impl Lexer {
             match resultado {
                 Ok(kind) => {
                     let lexema = self.lexema(inicio);
-                    // Los identificadores, números, unidades y cadenas van a
-                    // la tabla de símbolos; las reservadas y la puntuación no.
-                    if matches!(
-                        kind,
-                        TokenKind::Id(_)
-                            | TokenKind::Entero(_)
-                            | TokenKind::Real(_)
-                            | TokenKind::Unidad(_)
-                            | TokenKind::Cadena(_)
-                    ) {
-                        self.simbolos.insertar(&lexema, kind.nombre(), pos);
-                    }
+                    // Todo lexema reconocido va a la tabla de símbolos:
+                    // identificadores, números, unidades, cadenas, palabras
+                    // reservadas, operadores y delimitadores.
+                    self.simbolos.insertar(&lexema, kind.nombre(), pos);
                     tokens.push(Token { kind, lexema, pos });
                 }
                 // Se emite ERROR_LEX con lo que se alcanzó a leer, se guarda
@@ -395,13 +438,26 @@ impl Lexer {
     ///
     /// Primero se lee la palabra completa y después se busca en la tabla de
     /// reservadas. Por eso `entrada` es un ID aunque empiece con `entre`.
-    fn word(&mut self, inicio: usize) -> TokenKind {
+    ///
+    /// Si la palabra no es reservada pero es una reservada a la que le faltan
+    /// letras (`rete` por `resorte`), es error léxico (ver `reservada_incompleta`).
+    fn word(&mut self, inicio: usize, pos: Pos) -> Result<TokenKind, CompileError> {
         while self.peek().is_some_and(|c| es_letra(c) || c.is_ascii_digit()) {
             self.advance();
         }
         let texto = self.lexema(inicio);
+        if let Some(reservada) = keyword(&texto) {
+            return Ok(reservada);
+        }
+        if let Some(original) = reservada_incompleta(&texto) {
+            return Err(CompileError::new(
+                CodigoError::ReservadaIncompleta,
+                format!("'{texto}' no es una palabra de Resona; ¿quisiste escribir '{original}'?"),
+                pos,
+            ));
+        }
         // Si es ID, `analizar_crudo` lo inserta en la tabla de símbolos.
-        keyword(&texto).unwrap_or(TokenKind::Id(texto))
+        Ok(TokenKind::Id(texto))
     }
 
     // ---------- q24 a q26: cadenas ----------
@@ -674,6 +730,17 @@ fn mejor_correccion(
             .zip(&explicados)
             .all(|(e, &x)| !x || es_error_de_texto(e));
         if continuacion == Some(n) && !solo_texto {
+            continue;
+        }
+        // Quitar un espacio junta dos palabras en un ID más largo (`ere selo`
+        // → `ereselo`): eso no corrige una reservada incompleta, solo la
+        // esconde. Esas palabras son equivocaciones independientes.
+        let quita_espacio = matches!(cambio, Cambio::Quitar(k) if texto[k].is_whitespace());
+        let esconde_reservada = errores
+            .iter()
+            .zip(&explicados)
+            .any(|(e, &x)| x && e.codigo == CodigoError::ReservadaIncompleta);
+        if quita_espacio && esconde_reservada {
             continue;
         }
         if cuantos >= 2 && mejor.as_ref().is_none_or(|m| cuantos > m.0) {

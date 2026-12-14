@@ -1,14 +1,16 @@
 //! Tabla de símbolos.
 //!
-//! Tiene **una fila por cada aparición** de un símbolo del programa: cada
-//! identificador, número, unidad y cadena, con su línea y columna. Las
-//! palabras reservadas y la puntuación no entran: esas solo están en la
-//! tabla de tokens.
+//! Tiene **una fila por cada lexema** del programa, con su línea y columna:
+//! identificadores, números, unidades, cadenas, palabras reservadas
+//! (`sistema`, `masa`...), operadores (`=`, `*`, `>`...) y delimitadores
+//! (`;`, `{`...). Solo quedan fuera los comentarios y los espacios, que no
+//! son lexemas, y los errores léxicos.
 //!
 //! Se llena en dos pasos:
 //! 1. **Fase léxica.** Según la especificación, el analizador léxico inserta
 //!    aquí cada lexema que reconoce. En ese momento solo sabe qué token es,
-//!    así que esa es su categoría provisional (`ID`, `ENTERO`, `UNIDAD`...).
+//!    así que esa es su categoría (`ID`, `ENTERO`, `PR_MASA`, `OP_ASIG`...).
+//!    Las reservadas, operadores y delimitadores se quedan con ella.
 //! 2. **Fase sintáctica.** El parser sí sabe para qué sirve cada símbolo,
 //!    porque sabe en qué regla de la gramática está: `p1` después de `masa`
 //!    es una masa declarada; después de `entre` es una masa conectada. Con

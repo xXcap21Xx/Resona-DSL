@@ -25,6 +25,7 @@ pub enum CodigoError {
     EscapeInvalido,
     EnteroDemasiadoGrande,
     RealFueraDeRango,
+    ReservadaIncompleta,
 
     // --- Sintácticos (200) ---
     SeEsperaba,
@@ -54,7 +55,7 @@ pub struct EntradaError {
 }
 
 /// Todos los códigos, en el orden en que se muestran.
-pub const DICCIONARIO: [CodigoError; 18] = [
+pub const DICCIONARIO: [CodigoError; 19] = [
     CodigoError::CaracterNoReconocido,
     CodigoError::AmpersandSuelto,
     CodigoError::BarraSuelta,
@@ -62,6 +63,7 @@ pub const DICCIONARIO: [CodigoError; 18] = [
     CodigoError::EscapeInvalido,
     CodigoError::EnteroDemasiadoGrande,
     CodigoError::RealFueraDeRango,
+    CodigoError::ReservadaIncompleta,
     CodigoError::SeEsperaba,
     CodigoError::FaltaSistema,
     CodigoError::ElementoInvalido,
@@ -133,6 +135,13 @@ impl CodigoError {
                 "Real fuera de rango",
                 "El número real es infinito al convertirlo",
                 "1e999",
+            ),
+            CodigoError::ReservadaIncompleta => (
+                108,
+                LEXICO,
+                "Palabra reservada incompleta",
+                "Una palabra reservada a la que le faltan letras (no es reservada ni puede ser un nombre)",
+                "rete k1 entre suelo y p1",
             ),
             CodigoError::SeEsperaba => (
                 201,

@@ -2,7 +2,7 @@
 //! Cada función marcada con `#[test]` es una prueba independiente.
 
 use resona::ast::{Accion, Elemento, Nodo, Sistema};
-use resona::diccionario::DICCIONARIO;
+use resona::diccionario::{CodigoError, DICCIONARIO};
 use resona::lexer::Lexer;
 use resona::parser::Parser;
 use resona::token::TokenKind::{self, *};
@@ -248,16 +248,69 @@ fn error_ejemplo_lexico_coincide_con_el_catalogo() {
     assert_eq!(
         errores(src),
         vec![
-            (3, 17), // '@'
-            (4, 20), // '#'
-            (5, 24), // '&' suelto
-            (5, 50), // cadena sin cerrar (misma línea: es otro error, no cascada)
-            (6, 18), // escape inválido
-            (7, 13), // entero demasiado grande
-            (8, 13), // real fuera de rango
-            (9, 21), // '|' suelto
+            (3, 17),  // '@'
+            (4, 20),  // '#'
+            (5, 24),  // '&' suelto
+            (5, 50),  // cadena sin cerrar (misma línea: es otro error, no cascada)
+            (6, 18),  // escape inválido
+            (7, 13),  // entero demasiado grande
+            (8, 13),  // real fuera de rango
+            (9, 3),   // 'rete': reservada incompleta
+            (10, 21), // '|' suelto
         ]
     );
+}
+
+/// A una reservada le faltan letras: es error léxico (108), no sintáctico.
+#[test]
+fn error_reservada_incompleta() {
+    let casos = [
+        ("rete k1 entre suelo y p1 = 2.5e5 N/m;", "resorte"),
+        ("sitema S { }", "sistema"),
+        ("mas p1 = 1 kg;", "masa"),
+        ("resorte k entr suelo y p = 1 N/m;", "entre"),
+        ("resorte k entre selo y p = 1 N/m;", "suelo"),
+        ("amortigudor c entre suelo y p = 1 N*s/m;", "amortiguador"),
+        ("si (a > 1) { alrta \"x\"; }", "alerta"),
+        ("simlar 10 s pso 0.01 s;", "simular"),
+    ];
+    for (src, reservada) in casos {
+        let errs = Lexer::new(src).tokenize().unwrap_err();
+        assert_eq!(errs[0].codigo, CodigoError::ReservadaIncompleta, "en {src}");
+        assert!(errs[0].msg.contains(reservada), "en {src}: {}", errs[0].msg);
+    }
+    // `simlar` y `pso` son dos equivocaciones: se reportan las dos.
+    assert_eq!(errores("simlar 10 s pso 0.01 s;"), vec![(1, 1), (1, 13)]);
+    // Dos reservadas incompletas seguidas: quitar el espacio las juntaría en
+    // un ID (`ereselo`), pero eso no las corrige. Se reportan las dos y sin
+    // la pista "(parece que sobra ' ' en esta línea)".
+    let errs = Lexer::new("resorte k ere selo y p1 = 2 N/m;")
+        .tokenize()
+        .unwrap_err();
+    let mensajes: Vec<&str> = errs.iter().map(|e| e.msg.as_str()).collect();
+    assert_eq!(
+        mensajes,
+        vec![
+            "'ere' no es una palabra de Resona; ¿quisiste escribir 'entre'?",
+            "'selo' no es una palabra de Resona; ¿quisiste escribir 'suelo'?",
+        ]
+    );
+}
+
+/// Los nombres normales siguen siendo ID: con dígitos, muy cortos, que no
+/// salen de borrar letras de una reservada, o que no empiezan igual.
+#[test]
+fn reservada_incompleta_no_afecta_nombres_validos() {
+    for nombre in [
+        "p1", "k1", "c1", "Edificio", "piso", "base", "techo", "x", "re", "ma", "pa", "masas", "resirte",
+        "torre", "nivel",
+    ] {
+        assert_eq!(
+            kinds(&format!("masa {nombre} = 1 kg;"))[1],
+            id(nombre),
+            "'{nombre}' debe ser ID"
+        );
+    }
 }
 
 #[test]
@@ -368,7 +421,7 @@ fn accion_de_cada_token_sale_de_la_especificacion() {
         (Unidad("kg".into()), "Emitir UNIDAD con el símbolo como atributo"),
         (
             Id("p1".into()),
-            "Consultar la tabla de reservadas; si no está, emitir ID e insertar el lexema en la tabla de símbolos",
+            "Consultar la tabla de reservadas; si no está, emitir ID",
         ),
         (Entero(10), "Convertir a entero y emitir ENTERO"),
         (Real(0.05), "Convertir a real y emitir REAL"),
@@ -381,14 +434,17 @@ fn accion_de_cada_token_sale_de_la_especificacion() {
         (OpLog("&&".into()), "Emitir OP_LOG con el operador como atributo"),
         (OpAsig, "Emitir OP_ASIG"),
         (PuntoComa, "Emitir PUNTOCOMA"),
-        (
-            ErrorLex,
-            "Reportar error con línea y columna y seguir con el siguiente carácter",
-        ),
     ];
-    for (token, accion) in casos {
-        assert_eq!(token.accion(), accion, "acción de {}", token.nombre());
+    // Todo lexema válido además se inserta en la tabla de símbolos.
+    for (token, base) in casos {
+        let esperado = format!("{base} e insertar el lexema en la tabla de símbolos");
+        assert_eq!(token.accion(), esperado, "acción de {}", token.nombre());
     }
+    // Los errores no son lexemas válidos: no van a la tabla.
+    assert_eq!(
+        ErrorLex.accion(),
+        "Reportar error con línea y columna y seguir con el siguiente carácter"
+    );
 }
 
 // ---------- tabla de símbolos ----------
@@ -403,17 +459,27 @@ fn simbolos_lexico_registra_cada_aparicion() {
         .iter()
         .map(|s| (s.nombre.as_str(), s.categoria.as_str(), s.pos.line, s.pos.col))
         .collect();
-    // Una fila por aparición (p1 sale dos veces). Las reservadas y la
-    // puntuación no entran. Sin la fase sintáctica, la categoría es el token.
+    // Una fila por cada lexema (p1 sale dos veces), incluidas las reservadas,
+    // el `=` y la puntuación. Sin la fase sintáctica, la categoría es el token.
     let esperado = vec![
+        ("masa", "PR_MASA", 1, 1),
         ("p1", "ID", 1, 6),
+        ("=", "OP_ASIG", 1, 9),
         ("1", "ENTERO", 1, 11),
         ("kg", "UNIDAD", 1, 13),
+        (";", "PUNTOCOMA", 1, 15),
+        ("resorte", "PR_RESORTE", 2, 1),
         ("k", "ID", 2, 9),
+        ("entre", "PR_ENTRE", 2, 11),
         ("p1", "ID", 2, 17),
+        ("y", "PR_Y", 2, 20),
+        ("suelo", "PR_SUELO", 2, 22),
+        ("=", "OP_ASIG", 2, 28),
         ("3", "ENTERO", 2, 30),
         ("N", "UNIDAD", 2, 32),
+        ("/", "OP_ARIT", 2, 33),
         ("m", "UNIDAD", 2, 34),
+        (";", "PUNTOCOMA", 2, 35),
     ];
     assert_eq!(tabla, esperado);
 }
@@ -442,52 +508,117 @@ fn filas(esperado: &[(&str, &str, Option<&str>)]) -> Vec<(String, String, Option
 #[test]
 fn simbolos_completos_del_edificio() {
     let tabla = simbolos(include_str!("../ejemplos/ok_edificio.res"));
+    // Todos los lexemas del programa, en orden: las reservadas, operadores y
+    // delimitadores conservan su token como categoría.
     let esperado = filas(&[
+        // línea 2: sistema Edificio {
+        ("sistema", "PR_SISTEMA", None),
         (
             "Edificio",
             "Nombre_Sistema",
             Some("2 masas, 2 resortes, 1 amortiguador"), // sin el si ni el simular
         ),
+        ("{", "LLAVE_A", None),
+        // línea 3: masa p1 = 500 kg;
+        ("masa", "PR_MASA", None),
         ("p1", "Masa_Declarada", Some("500 kg")),
+        ("=", "OP_ASIG", None),
         ("500", "Valor_Masa", None),
         ("kg", "Unidad", None),
+        (";", "PUNTOCOMA", None),
+        // línea 4: masa p2 = 400 kg;
+        ("masa", "PR_MASA", None),
         ("p2", "Masa_Declarada", Some("400 kg")),
+        ("=", "OP_ASIG", None),
         ("400", "Valor_Masa", None),
         ("kg", "Unidad", None),
-        ("k1", "Resorte_Declarado", Some("250000 N/m")), // 2.5e5 ya convertido
+        (";", "PUNTOCOMA", None),
+        // línea 5: resorte k1 entre suelo y p1 = 2.5e5 N/m;
+        ("resorte", "PR_RESORTE", None),
+        ("k1", "Resorte_Declarado", Some("2.5e5 N/m")), // como se escribió
+        ("entre", "PR_ENTRE", None),
+        ("suelo", "PR_SUELO", None),
+        ("y", "PR_Y", None),
         ("p1", "Masa_Conectada", None),
+        ("=", "OP_ASIG", None),
         ("2.5e5", "Valor_Resorte", None),
         ("N", "Unidad", None),
+        ("/", "OP_ARIT", None),
         ("m", "Unidad", None),
-        ("k2", "Resorte_Declarado", Some("180000 N/m")),
+        (";", "PUNTOCOMA", None),
+        // línea 6: resorte k2 entre p1 y p2 = 1.8e5 N/m;
+        ("resorte", "PR_RESORTE", None),
+        ("k2", "Resorte_Declarado", Some("1.8e5 N/m")),
+        ("entre", "PR_ENTRE", None),
         ("p1", "Masa_Conectada", None),
+        ("y", "PR_Y", None),
         ("p2", "Masa_Conectada", None),
+        ("=", "OP_ASIG", None),
         ("1.8e5", "Valor_Resorte", None),
         ("N", "Unidad", None),
+        ("/", "OP_ARIT", None),
         ("m", "Unidad", None),
+        (";", "PUNTOCOMA", None),
+        // línea 7: amortiguador c1 entre suelo y p1 = 900 N*s/m;
+        ("amortiguador", "PR_AMORTIGUADOR", None),
         ("c1", "Amortiguador_Declarado", Some("900 N*s/m")),
+        ("entre", "PR_ENTRE", None),
+        ("suelo", "PR_SUELO", None),
+        ("y", "PR_Y", None),
         ("p1", "Masa_Conectada", None),
+        ("=", "OP_ASIG", None),
         ("900", "Valor_Amortiguador", None),
         ("N", "Unidad", None),
+        ("*", "OP_ARIT", None),
         ("s", "Unidad", None),
+        ("/", "OP_ARIT", None),
         ("m", "Unidad", None),
+        (";", "PUNTOCOMA", None),
+        // línea 8: si (p1.desp > 0.05 m) { alerta "limite"; }
+        ("si", "PR_SI", None),
+        ("(", "PAR_A", None),
         ("p1", "Variable_Usada", None),
+        (".", "PUNTO", None),
         ("desp", "Propiedad", None),
+        (">", "OP_REL", None),
         ("0.05", "Constante_Condicion", None),
         ("m", "Unidad", None),
+        (")", "PAR_C", None),
+        ("{", "LLAVE_A", None),
+        ("alerta", "PR_ALERTA", None),
         ("\"limite\"", "Mensaje_Alerta", None),
+        (";", "PUNTOCOMA", None),
+        ("}", "LLAVE_C", None),
+        // línea 9: simular 10 s paso 0.01 s;
+        ("simular", "PR_SIMULAR", None),
         ("10", "Duracion_Simulacion", None),
         ("s", "Unidad", None),
+        ("paso", "PR_PASO", None),
         ("0.01", "Paso_Simulacion", None),
         ("s", "Unidad", None),
+        (";", "PUNTOCOMA", None),
+        // línea 10: }
+        ("}", "LLAVE_C", None),
     ]);
     assert_eq!(tabla, esperado);
+}
+
+/// Busca la fila del lexema `nombre` (la primera, si aparece varias veces).
+fn fila<'a>(
+    tabla: &'a [(String, String, Option<String>)],
+    nombre: &str,
+) -> &'a (String, String, Option<String>) {
+    tabla
+        .iter()
+        .find(|s| s.0 == nombre)
+        .unwrap_or_else(|| panic!("falta la fila de {nombre}"))
 }
 
 #[test]
 fn simbolos_exponente_de_unidad() {
     let tabla = simbolos("sistema S { masa x = 9.81 m/s^2; }");
-    assert_eq!(tabla[5], ("2".into(), "Exponente_Unidad".into(), None));
+    assert_eq!(fila(&tabla, "2").1, "Exponente_Unidad");
+    assert_eq!(fila(&tabla, "^").1, "OP_ARIT");
 }
 
 #[test]
@@ -496,10 +627,15 @@ fn simbolos_con_errores_se_clasifica_lo_que_se_alcanzo() {
     // no hay valor, pero lo ya analizado sí tiene su categoría.
     let tabla = simbolos("sistema S { masa p1 = 500 kg }");
     let esperado = filas(&[
+        ("sistema", "PR_SISTEMA", None),
         ("S", "Nombre_Sistema", None),
+        ("{", "LLAVE_A", None),
+        ("masa", "PR_MASA", None),
         ("p1", "Masa_Declarada", None),
+        ("=", "OP_ASIG", None),
         ("500", "Valor_Masa", None),
         ("kg", "Unidad", None),
+        ("}", "LLAVE_C", None),
     ]);
     assert_eq!(tabla, esperado);
 }
@@ -507,15 +643,34 @@ fn simbolos_con_errores_se_clasifica_lo_que_se_alcanzo() {
 #[test]
 fn simbolos_cada_declaracion_guarda_su_valor() {
     let tabla = simbolos("sistema S { masa p1 = 1 kg; masa p1 = 2 kg; }");
-    assert_eq!(tabla[1].2.as_deref(), Some("1 kg"));
-    assert_eq!(tabla[4].2.as_deref(), Some("2 kg"));
+    // Las dos filas de `p1` como Masa_Declarada, cada una con su valor.
+    let valores: Vec<Option<&str>> = tabla
+        .iter()
+        .filter(|s| s.0 == "p1")
+        .map(|s| s.2.as_deref())
+        .collect();
+    assert_eq!(valores, vec![Some("1 kg"), Some("2 kg")]);
+}
+
+/// El valor se guarda como se escribió: sin reescribir los números ni
+/// cambiar los espacios, aunque la expresión ocupe varias líneas.
+#[test]
+fn simbolos_valor_conserva_el_texto_original() {
+    let tabla = simbolos(
+        "sistema S {\nresorte k entre suelo y p = 2.5e5 N/m;\namortiguador c entre suelo y p = 9e2   N*s/m;\nmasa q = 2 *\n  (1 kg + 3 kg);\n}",
+    );
+    let valor_de = |nombre: &str| tabla.iter().find(|s| s.0 == nombre).and_then(|s| s.2.clone());
+    assert_eq!(valor_de("k").as_deref(), Some("2.5e5 N/m"));
+    assert_eq!(valor_de("c").as_deref(), Some("9e2   N*s/m"));
+    assert_eq!(valor_de("q").as_deref(), Some("2 * (1 kg + 3 kg)"));
 }
 
 /// El valor del sistema cuenta sus elementos: singular con 1, y los que no
 /// aparecen se omiten.
 #[test]
 fn simbolos_valor_del_sistema_es_su_contenido() {
-    let valor_del_sistema = |src: &str| simbolos(src)[0].2.clone();
+    // La fila 0 es la palabra `sistema`; la 1 es el nombre del sistema.
+    let valor_del_sistema = |src: &str| simbolos(src)[1].2.clone();
     assert_eq!(
         valor_del_sistema("sistema S { masa p = 1 kg; resorte k entre suelo y p = 2 N/m; }").as_deref(),
         Some("1 masa, 1 resorte")
@@ -910,7 +1065,7 @@ fn codigos(src: &str) -> Vec<u16> {
 fn diccionario_codigos_de_los_ejemplos() {
     assert_eq!(
         codigos(include_str!("../ejemplos/error_lexico.res")),
-        vec![101, 101, 102, 104, 105, 106, 107, 103]
+        vec![101, 101, 102, 104, 105, 106, 107, 108, 103]
     );
     assert_eq!(
         codigos(include_str!("../ejemplos/error_sintactico.res")),

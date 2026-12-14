@@ -162,8 +162,36 @@ impl Parser {
         });
     }
 
+    /// El texto original de los tokens desde el índice `inicio` hasta el
+    /// actual (sin incluirlo), tal como se escribió: `2.5e5 N/m` y no
+    /// `250000 N/m`. Se arma con el lexema de cada token; entre dos tokens de
+    /// la misma línea se ponen tantos espacios como columnas los separan, y
+    /// si el siguiente está en otra línea, un solo espacio.
+    fn texto_desde(&self, inicio: usize) -> String {
+        let mut texto = String::new();
+        // Dónde terminó el token anterior (línea y columna siguiente a él).
+        let mut fin_anterior: Option<Pos> = None;
+        for t in &self.tokens[inicio..self.i] {
+            if let Some(fin) = fin_anterior {
+                if t.pos.line == fin.line {
+                    let espacios = t.pos.col.saturating_sub(fin.col) as usize;
+                    texto.push_str(&" ".repeat(espacios));
+                } else {
+                    texto.push(' ');
+                }
+            }
+            texto.push_str(&t.lexema);
+            fin_anterior = Some(Pos {
+                line: t.pos.line,
+                col: t.pos.col + t.lexema.chars().count() as u32,
+            });
+        }
+        texto
+    }
+
     /// Anota el valor de una declaración completa en la fila de su nombre,
-    /// que está en `pos`: `500 kg` para `masa p1 = 500 kg;`, o el contenido
+    /// que está en `pos`: `500 kg` para `masa p1 = 500 kg;` (escrito como en
+    /// el código, ver `texto_desde`), o el contenido
     /// del sistema (`2 masas, 2 resortes, 1 amortiguador`) para su nombre.
     fn anotar_valor(&mut self, pos: Pos, categoria: &'static str, valor: String) {
         self.clasificaciones.push(Clasificacion {
@@ -699,9 +727,11 @@ impl Parser {
         let nombre = self.expect_id("el nombre de la masa después de 'masa'", "Masa_Declarada")?;
         self.expect(TokenKind::OpAsig, "'='")?;
         self.contexto = "Valor_Masa";
+        let inicio_valor = self.i;
         let valor = self.expr()?;
+        let texto = self.texto_desde(inicio_valor);
         self.expect_punto_coma()?;
-        self.anotar_valor(nombre_pos, "Masa_Declarada", valor.infijo());
+        self.anotar_valor(nombre_pos, "Masa_Declarada", texto);
         Ok(Elemento::Masa { nombre, valor, pos })
     }
 
@@ -713,9 +743,11 @@ impl Parser {
         let (desde, hasta) = self.conexion()?;
         self.expect(TokenKind::OpAsig, "'='")?;
         self.contexto = "Valor_Resorte";
+        let inicio_valor = self.i;
         let valor = self.expr()?;
+        let texto = self.texto_desde(inicio_valor);
         self.expect_punto_coma()?;
-        self.anotar_valor(nombre_pos, "Resorte_Declarado", valor.infijo());
+        self.anotar_valor(nombre_pos, "Resorte_Declarado", texto);
         Ok(Elemento::Resorte {
             nombre,
             desde,
@@ -736,9 +768,11 @@ impl Parser {
         let (desde, hasta) = self.conexion()?;
         self.expect(TokenKind::OpAsig, "'='")?;
         self.contexto = "Valor_Amortiguador";
+        let inicio_valor = self.i;
         let valor = self.expr()?;
+        let texto = self.texto_desde(inicio_valor);
         self.expect_punto_coma()?;
-        self.anotar_valor(nombre_pos, "Amortiguador_Declarado", valor.infijo());
+        self.anotar_valor(nombre_pos, "Amortiguador_Declarado", texto);
         Ok(Elemento::Amortiguador {
             nombre,
             desde,

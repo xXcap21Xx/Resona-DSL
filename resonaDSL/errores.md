@@ -10,7 +10,7 @@ marca en rojo los errores que aparecieron en el programa compilado, con su líne
 
 | Fase | Estado |
 |---|---|
-| Léxica | 7 errores (abajo) |
+| Léxica | 8 errores (abajo) |
 | Sintáctica | 11 errores (abajo) |
 | Semántica | pendiente |
 
@@ -69,6 +69,7 @@ Reglas de la fase léxica:
 | 105 | `escape inválido '\X': solo se permiten \n, \t, \" y \\` | Barra invertida seguida de otro carácter | `"ab\qcd"` | La `\` |
 | 106 | `el número entero 'N' es demasiado grande` | El entero no cabe en 64 bits (máx. 9223372036854775807) | `99999999999999999999` | Inicio del número |
 | 107 | `el número real 'N' está fuera de rango` | El real es infinito al convertirlo a `f64` | `1e999`, `1.5e400` | Inicio del número |
+| 108 | `'X' no es una palabra de Resona; ¿quisiste escribir 'R'?` | Palabra reservada a la que le faltan letras | `rete` (resorte), `sitema`, `mas` | Inicio de la palabra |
 
 ### Detalles
 
@@ -89,6 +90,21 @@ cadena queda como un solo `ERROR_LEX`. Se detecta en `Lexer::string` (estado q25
 
 **6 y 7. Número fuera de rango.** El autómata de números acepta el lexema, pero falla la conversión a valor: un
 entero se guarda como `i64` y un real como `f64`. Se detecta en `Lexer::number`.
+
+**8. Palabra reservada incompleta.** En el autómata de palabras (q7), el lexema completo se busca en la tabla de
+reservadas; si no está, antes de aceptarlo como `ID` se revisa si es una reservada **a la que le faltan letras**
+(`rete k1 entre suelo y p1 = ...` en lugar de `resorte`). Es error si la palabra cumple todo esto (ver
+`reservada_incompleta` en `src/lexer.rs`):
+
+- solo tiene letras (`p1`, `k2` o `c1` siempre son nombres válidos);
+- empieza con la misma letra que la reservada;
+- se obtiene de la reservada borrando letras, sin cambiar el orden de las demás;
+- conserva más de la mitad de las letras de la reservada (`re` o `ma` son demasiado cortas para saber qué se quiso
+  escribir y se quedan como `ID`).
+
+No se revisan `si` ni `y`, porque al quitarles una letra queda una letra sola, que es un nombre válido. Como
+consecuencia, un nombre no puede ser una reservada recortada: `masa mas = 1 kg;` es error. Una letra cambiada en
+lugar de quitada (`resirte`) no entra en esta regla y la sigue reportando la fase sintáctica.
 
 ### Lo que NO es error léxico
 
@@ -236,7 +252,7 @@ No son errores de compilación: indican un problema al leer o escribir el archiv
 
 ## Dónde probarlos
 
-- `ejemplos/error_lexico.res` produce los 7 tipos de error léxico (8 errores en total, porque el 101 aparece
+- `ejemplos/error_lexico.res` produce los 8 tipos de error léxico (9 errores en total, porque el 101 aparece
   dos veces: `@` y `#`):
 
   ```
