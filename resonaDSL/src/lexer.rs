@@ -47,42 +47,98 @@ fn es_letra(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
 
-/// Las palabras reservadas que se revisan en `reservada_incompleta`. Quedan
-/// fuera `si` y `y`: son tan cortas que quitarles letras deja una sola letra
-/// o nada, y una letra sola es un nombre válido.
-const RESERVADAS_LARGAS: [&str; 9] = [
+/// Todas las palabras reservadas, para reconocer las que están mal escritas.
+const RESERVADAS: [&str; 11] = [
     "sistema",
     "masa",
     "resorte",
     "amortiguador",
     "entre",
+    "y",
     "suelo",
+    "si",
     "alerta",
     "simular",
     "paso",
 ];
 
-/// Si `palabra` es una palabra reservada a la que le **faltan letras**,
-/// devuelve esa reservada: `rete` → `resorte`, `sitema` → `sistema`.
+/// Palabras que se parecen a una reservada (`piso` a `paso`, `mesa` a `masa`)
+/// pero que son buenos nombres para una masa o un sistema: siempre son ID.
+const NOMBRES_PERMITIDOS: [&str; 4] = ["piso", "peso", "mesa", "casa"];
+
+/// Si `palabra` es una palabra reservada **mal escrita**, devuelve esa reservada.
 ///
-/// Cuenta como reservada incompleta si cumple todo esto:
-/// - solo tiene letras (un nombre con dígitos, como `p1`, es un ID normal);
-/// - empieza con la misma letra que la reservada;
-/// - se obtiene de la reservada **borrando** letras sin cambiar el orden de
-///   las que quedan (`rete` = `r e s o r t e` sin `s`, `o` ni `r`);
-/// - conserva más de la mitad de las letras (`re` no cuenta: son muy pocas
-///   para saber qué se quiso escribir).
-fn reservada_incompleta(palabra: &str) -> Option<&'static str> {
-    if !palabra.chars().all(|c| c.is_ascii_alphabetic()) {
+/// Hay dos formas de estar mal escrita:
+/// - es un recorte de la reservada: `rete` → `resorte` (ver `es_recorte`);
+/// - se convierte en la reservada con muy pocos cambios: `masaa` → `masa`,
+///   `rezorte` → `resorte`, `enter` → `entre` (ver `se_parecen`).
+///
+/// Nunca se revisan los nombres con dígitos o `_` (`masa1`, `masa_a`), los de
+/// una sola letra (`x`) ni los `NOMBRES_PERMITIDOS`.
+fn reservada_mal_escrita(palabra: &str) -> Option<&'static str> {
+    // Las reservadas van en minúsculas: `Masa` también está mal escrita.
+    let palabra = palabra.to_ascii_lowercase();
+    let solo_letras = palabra.chars().all(|c| c.is_ascii_alphabetic());
+    if !solo_letras || palabra.len() == 1 || NOMBRES_PERMITIDOS.contains(&palabra.as_str()) {
         return None;
     }
+    // `dedup` quita las letras repetidas seguidas (`masaaa` → `masa`). Ninguna
+    // reservada tiene letras dobles, así que una letra doble siempre sobra.
+    let mut letras: Vec<char> = palabra.chars().collect();
+    letras.dedup();
     // `find`: la primera reservada que cumple la condición.
-    RESERVADAS_LARGAS.into_iter().find(|reservada| {
-        palabra.len() < reservada.len()
-            && palabra.len() * 2 > reservada.len()
-            && palabra.chars().next() == reservada.chars().next()
-            && es_subsecuencia(palabra, reservada)
+    RESERVADAS.into_iter().find(|reservada| {
+        let original: Vec<char> = reservada.chars().collect();
+        es_recorte(&palabra, reservada)
+            || se_parecen(&letras, &original, cambios_permitidos(&palabra, reservada))
     })
+}
+
+/// ¿`palabra` es la reservada con letras borradas? Debe empezar con la misma
+/// letra y conservar más de la mitad (`re` no cuenta: son muy pocas letras
+/// para saber qué se quiso escribir).
+fn es_recorte(palabra: &str, reservada: &str) -> bool {
+    palabra.len() < reservada.len()
+        && palabra.len() * 2 > reservada.len()
+        && palabra.chars().next() == reservada.chars().next()
+        && es_subsecuencia(palabra, reservada)
+}
+
+/// Cuántos cambios se toleran para decir que `palabra` es `reservada` mal
+/// escrita. Mientras más corta es la reservada, menos cambios: con pocos ya
+/// es otra palabra (`pisos` está a dos cambios de `paso`).
+fn cambios_permitidos(palabra: &str, reservada: &str) -> usize {
+    match reservada.len() {
+        1 => 0, // y: solo repetida (`yy`)
+        // si: con letras de más (`sii`, `sin`) o al revés (`is`). Cambiarle una
+        // letra da cualquier nombre de dos letras (`ki`, `sa`): no es error.
+        2 => usize::from(palabra.len() > 2 || palabra == "is"),
+        3..=6 => 1, // masa, paso, entre, suelo, alerta
+        _ => 2,     // sistema, resorte, simular, amortiguador
+    }
+}
+
+/// ¿Se puede convertir `a` en `b` con `cambios` cambios o menos? Un cambio es
+/// quitar, agregar o reemplazar una letra, o intercambiar dos vecinas.
+///
+/// Es recursiva: si las primeras letras son iguales, se comparan las demás;
+/// si no, se gasta un cambio y se prueban las cuatro posibilidades.
+fn se_parecen(a: &[char], b: &[char], cambios: usize) -> bool {
+    if a.is_empty() || b.is_empty() {
+        // Lo que queda de la otra palabra se agrega o se quita letra por letra.
+        return a.len() + b.len() <= cambios;
+    }
+    if a[0] == b[0] {
+        return se_parecen(&a[1..], &b[1..], cambios);
+    }
+    if cambios == 0 {
+        return false;
+    }
+    let al_reves = a.len() > 1 && b.len() > 1 && a[0] == b[1] && a[1] == b[0];
+    se_parecen(&a[1..], b, cambios - 1) // quitar la letra de `a`
+        || se_parecen(a, &b[1..], cambios - 1) // agregar la letra de `b`
+        || se_parecen(&a[1..], &b[1..], cambios - 1) // reemplazarla
+        || (al_reves && se_parecen(&a[2..], &b[2..], cambios - 1)) // intercambiarlas
 }
 
 /// ¿Se puede obtener `corta` borrando letras de `larga`? Se recorre `larga`
@@ -260,6 +316,9 @@ impl Lexer {
     /// equivocación: se reporta solo el primero (con una pista) y se descartan
     /// los demás. Los errores que la corrección no explica son independientes
     /// y se reportan todos, aunque estén en la misma línea.
+    ///
+    /// También se descarta el pedazo de una reservada cortada por un carácter
+    /// equivocado (`sist:ma`, ver `es_pedazo_cortado`): el error es el carácter.
     fn quitar_cascadas(&self, errors: Vec<CompileError>) -> Vec<CompileError> {
         let lineas: Vec<&[char]> = self.chars.split(|&c| c == '\n').collect();
         let mut resultado = Vec::new();
@@ -281,7 +340,9 @@ impl Lexer {
                     let mut causa_puesta = false;
                     for (e, explicado) in de_la_linea.iter().zip(explicados) {
                         if !explicado {
-                            resultado.push(e.clone());
+                            if !es_pedazo_cortado(e, de_la_linea, texto) {
+                                resultado.push(e.clone());
+                            }
                         } else if !causa_puesta {
                             causa_puesta = true;
                             let mut causa = e.clone();
@@ -290,7 +351,13 @@ impl Lexer {
                         }
                     }
                 }
-                None => resultado.extend(de_la_linea.iter().cloned()),
+                None => {
+                    for e in de_la_linea {
+                        if !es_pedazo_cortado(e, de_la_linea, texto) {
+                            resultado.push(e.clone());
+                        }
+                    }
+                }
             }
             k = fin;
         }
@@ -439,8 +506,8 @@ impl Lexer {
     /// Primero se lee la palabra completa y después se busca en la tabla de
     /// reservadas. Por eso `entrada` es un ID aunque empiece con `entre`.
     ///
-    /// Si la palabra no es reservada pero es una reservada a la que le faltan
-    /// letras (`rete` por `resorte`), es error léxico (ver `reservada_incompleta`).
+    /// Si la palabra no es reservada pero es una reservada mal escrita (`rete`,
+    /// `masaa`, `rezorte`), es error léxico (ver `reservada_mal_escrita`).
     fn word(&mut self, inicio: usize, pos: Pos) -> Result<TokenKind, CompileError> {
         while self.peek().is_some_and(|c| es_letra(c) || c.is_ascii_digit()) {
             self.advance();
@@ -449,9 +516,9 @@ impl Lexer {
         if let Some(reservada) = keyword(&texto) {
             return Ok(reservada);
         }
-        if let Some(original) = reservada_incompleta(&texto) {
+        if let Some(original) = reservada_mal_escrita(&texto) {
             return Err(CompileError::new(
-                CodigoError::ReservadaIncompleta,
+                CodigoError::ReservadaMalEscrita,
                 format!("'{texto}' no es una palabra de Resona; ¿quisiste escribir '{original}'?"),
                 pos,
             ));
@@ -692,7 +759,8 @@ fn mejor_correccion(
     }
     // La continuación de un comentario partido se reconoce por su contenido:
     // texto (acentos, `ñ`, `:`), no código. Este cambio solo vale si todos
-    // los errores que explica son de esa clase (ver `es_error_de_texto`).
+    // los errores que explica son de esa clase (ver `es_error_de_texto`) o una
+    // palabra del texto que se parece a una reservada (`pasa`).
     let mut continuacion = None;
     if anterior.is_some_and(tiene_comentario) && !termina_sentencia(texto) && !empieza_como_codigo(texto) {
         continuacion = Some(cambios.len());
@@ -728,18 +796,19 @@ fn mejor_correccion(
         let solo_texto = errores
             .iter()
             .zip(&explicados)
-            .all(|(e, &x)| !x || es_error_de_texto(e));
+            .all(|(e, &x)| !x || es_error_de_texto(e) || e.codigo == CodigoError::ReservadaMalEscrita)
+            && errores.iter().any(es_error_de_texto);
         if continuacion == Some(n) && !solo_texto {
             continue;
         }
         // Quitar un espacio junta dos palabras en un ID más largo (`ere selo`
-        // → `ereselo`): eso no corrige una reservada incompleta, solo la
+        // → `ereselo`): eso no corrige una reservada mal escrita, solo la
         // esconde. Esas palabras son equivocaciones independientes.
         let quita_espacio = matches!(cambio, Cambio::Quitar(k) if texto[k].is_whitespace());
         let esconde_reservada = errores
             .iter()
             .zip(&explicados)
-            .any(|(e, &x)| x && e.codigo == CodigoError::ReservadaIncompleta);
+            .any(|(e, &x)| x && e.codigo == CodigoError::ReservadaMalEscrita);
         if quita_espacio && esconde_reservada {
             continue;
         }
@@ -804,6 +873,25 @@ fn tiene_comentario(texto: &[char]) -> bool {
         j += 1;
     }
     false
+}
+
+/// ¿`e` es una reservada mal escrita **pegada** a otro error de la línea? En
+/// `sist:ma` o `:asa` hay una sola equivocación, el `:`; el pedazo de palabra
+/// que queda junto a él (`sist`, `asa`) es consecuencia.
+fn es_pedazo_cortado(e: &CompileError, de_la_linea: &[CompileError], texto: &[char]) -> bool {
+    if e.codigo != CodigoError::ReservadaMalEscrita {
+        return false;
+    }
+    let inicio = e.pos.col as usize - 1;
+    let letras = texto[inicio..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .count();
+    de_la_linea.iter().any(|otro| {
+        let lugar = otro.pos.col as usize - 1;
+        // Justo antes de la palabra o justo después.
+        lugar + 1 == inicio || lugar == inicio + letras
+    })
 }
 
 /// ¿El error es un carácter que aparece en texto escrito, pero no en código

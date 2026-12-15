@@ -255,8 +255,9 @@ fn error_ejemplo_lexico_coincide_con_el_catalogo() {
             (6, 18),  // escape inválido
             (7, 13),  // entero demasiado grande
             (8, 13),  // real fuera de rango
-            (9, 3),   // 'rete': reservada incompleta
+            (9, 3),   // 'rete': a la reservada le faltan letras
             (10, 21), // '|' suelto
+            (11, 3),  // 'masaa': a la reservada le sobran letras
         ]
     );
 }
@@ -276,7 +277,7 @@ fn error_reservada_incompleta() {
     ];
     for (src, reservada) in casos {
         let errs = Lexer::new(src).tokenize().unwrap_err();
-        assert_eq!(errs[0].codigo, CodigoError::ReservadaIncompleta, "en {src}");
+        assert_eq!(errs[0].codigo, CodigoError::ReservadaMalEscrita, "en {src}");
         assert!(errs[0].msg.contains(reservada), "en {src}: {}", errs[0].msg);
     }
     // `simlar` y `pso` son dos equivocaciones: se reportan las dos.
@@ -297,14 +298,65 @@ fn error_reservada_incompleta() {
     );
 }
 
-/// Los nombres normales siguen siendo ID: con dígitos, muy cortos, que no
-/// salen de borrar letras de una reservada, o que no empiezan igual.
+/// Cualquier reservada mal escrita es error léxico (108): con letras de menos,
+/// de más, cambiadas, intercambiadas o en mayúsculas. Se prueban las once.
 #[test]
-fn reservada_incompleta_no_afecta_nombres_validos() {
-    for nombre in [
-        "p1", "k1", "c1", "Edificio", "piso", "base", "techo", "x", "re", "ma", "pa", "masas", "resirte",
-        "torre", "nivel",
-    ] {
+fn error_reservada_mal_escrita() {
+    let casos = [
+        (
+            "sistema",
+            "sitema istema sisteema sistemas sizstema cistema sitsema Sistema",
+        ),
+        (
+            "masa",
+            "mas maa asa masaa masaaaa mmasa masas maza msaa Masa MASA",
+        ),
+        (
+            "resorte",
+            "rete resrte esorte rezortee resortes resortexx rezorte resirte reosrte Resorte",
+        ),
+        (
+            "amortiguador",
+            "amortigudor amortiguadores amortiwador amortihuador amoritguador",
+        ),
+        ("entre", "entr ntre entree entres emtre enter Entre"),
+        ("y", "yy"),
+        ("suelo", "selo uelo sueloo suelos zuelo seulo Suelo"),
+        ("si", "sii sin is Si SI"),
+        ("alerta", "alrta lerta alertaa alertas alarta alreta Alerta"),
+        (
+            "simular",
+            "simlar imular simularr simulard zimular simualr Simular",
+        ),
+        ("paso", "pso aso pasoo pasos pazo paos Paso"),
+    ];
+    for (reservada, escritas) in casos {
+        for palabra in escritas.split(' ') {
+            let errs = Lexer::new(palabra).tokenize().expect_err(palabra);
+            assert_eq!(errs.len(), 1, "en {palabra}");
+            assert_eq!(errs[0].codigo, CodigoError::ReservadaMalEscrita, "en {palabra}");
+            let pista = format!("¿quisiste escribir '{reservada}'?");
+            assert!(errs[0].msg.contains(&pista), "en {palabra}: {}", errs[0].msg);
+        }
+    }
+    // Un carácter equivocado que corta la palabra es un solo error: el carácter.
+    assert_eq!(errores("sist:ma S { }"), vec![(1, 5)]);
+    assert_eq!(errores("@asa p = 1 kg;"), vec![(1, 1)]);
+    // Varias en la misma línea: se reportan todas.
+    assert_eq!(
+        errores("rezortee k1 enter selo y p1 = 1 N/m;"),
+        vec![(1, 1), (1, 13), (1, 19)]
+    );
+}
+
+/// Los nombres normales siguen siendo ID: con dígitos o `_`, muy cortos, que
+/// no se parecen a una reservada, o que están en `NOMBRES_PERMITIDOS`.
+#[test]
+fn reservada_mal_escrita_no_afecta_nombres_validos() {
+    let nombres = "p1 k1 c1 x Y re ma pa ki masa1 masa_a masaTotal Edificio edificio piso Piso pisos \
+                   peso mesa casa base techo torre nivel planta puerta pasillo centro muelle modelo \
+                   entrada simulacion soporte sismo norte sur este oeste viga losa columna";
+    for nombre in nombres.split_whitespace() {
         assert_eq!(
             kinds(&format!("masa {nombre} = 1 kg;"))[1],
             id(nombre),
@@ -1217,7 +1269,7 @@ fn codigos(src: &str) -> Vec<u16> {
 fn diccionario_codigos_de_los_ejemplos() {
     assert_eq!(
         codigos(include_str!("../ejemplos/error_lexico.res")),
-        vec![101, 101, 102, 104, 105, 106, 107, 108, 103]
+        vec![101, 101, 102, 104, 105, 106, 107, 108, 103, 108]
     );
     assert_eq!(
         codigos(include_str!("../ejemplos/error_sintactico.res")),

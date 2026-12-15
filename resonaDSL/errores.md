@@ -48,7 +48,9 @@ Reglas de la fase léxica:
      la línea siguiente hasta una comilla que la cierra (la línea siguiente tiene un número impar de comillas). Ese
      resto sale como un `ERROR_LEX` sin mensaje (ver `Lexer::resto_de_cadena`) y lo que viene después de la comilla
      se analiza normalmente, así que sus errores sí se reportan.
-  3. **Cómo se midió.** Con dos pruebas, para no cambiar un problema por otro:
+  3. **Reservada cortada.** Si un carácter equivocado parte una palabra reservada (`sist:ma`, `@asa`), el pedazo que
+     queda pegado a él parece una reservada mal escrita. Solo se reporta el carácter (ver `es_pedazo_cortado`).
+  4. **Cómo se midió.** Con dos pruebas, para no cambiar un problema por otro:
      - **Sin cascadas:** a dos programas válidos se les cambió **un solo carácter** (borrarlo, insertar uno o
        reemplazarlo) en todas las posiciones: 8 882 casos con error léxico. Sin estas reglas, el 7.9 % daba más de
        un error; con ellas, 12 casos (0.14 %), casi todos un `&&` o un comentario partidos en dos líneas.
@@ -69,7 +71,7 @@ Reglas de la fase léxica:
 | 105 | `escape inválido '\X': solo se permiten \n, \t, \" y \\` | Barra invertida seguida de otro carácter | `"ab\qcd"` | La `\` |
 | 106 | `el número entero 'N' es demasiado grande` | El entero no cabe en 64 bits (máx. 9223372036854775807) | `99999999999999999999` | Inicio del número |
 | 107 | `el número real 'N' está fuera de rango` | El real es infinito al convertirlo a `f64` | `1e999`, `1.5e400` | Inicio del número |
-| 108 | `'X' no es una palabra de Resona; ¿quisiste escribir 'R'?` | Palabra reservada a la que le faltan letras | `rete` (resorte), `sitema`, `mas` | Inicio de la palabra |
+| 108 | `'X' no es una palabra de Resona; ¿quisiste escribir 'R'?` | Palabra reservada mal escrita: letras de menos, de más, cambiadas o en mayúsculas | `rete`, `masaa`, `rezorte`, `enter`, `Masa` | Inicio de la palabra |
 
 ### Detalles
 
@@ -91,20 +93,29 @@ cadena queda como un solo `ERROR_LEX`. Se detecta en `Lexer::string` (estado q25
 **6 y 7. Número fuera de rango.** El autómata de números acepta el lexema, pero falla la conversión a valor: un
 entero se guarda como `i64` y un real como `f64`. Se detecta en `Lexer::number`.
 
-**8. Palabra reservada incompleta.** En el autómata de palabras (q7), el lexema completo se busca en la tabla de
-reservadas; si no está, antes de aceptarlo como `ID` se revisa si es una reservada **a la que le faltan letras**
-(`rete k1 entre suelo y p1 = ...` en lugar de `resorte`). Es error si la palabra cumple todo esto (ver
-`reservada_incompleta` en `src/lexer.rs`):
+**8. Palabra reservada mal escrita.** En el autómata de palabras (q7), el lexema completo se busca en la tabla de
+reservadas; si no está, antes de aceptarlo como `ID` se revisa si es **cualquiera** de las once reservadas mal escrita
+(ver `reservada_mal_escrita` en `src/lexer.rs`). Es error si cumple una de estas dos reglas:
 
-- solo tiene letras (`p1`, `k2` o `c1` siempre son nombres válidos);
-- empieza con la misma letra que la reservada;
-- se obtiene de la reservada borrando letras, sin cambiar el orden de las demás;
-- conserva más de la mitad de las letras de la reservada (`re` o `ma` son demasiado cortas para saber qué se quiso
-  escribir y se quedan como `ID`).
+- **Es un recorte**: se obtiene borrando letras de la reservada, empieza con la misma letra y conserva más de la mitad
+  (`rete` por `resorte`). Con menos letras (`re`, `ma`) no se sabe qué se quiso escribir y se queda como `ID`.
+- **Se parece mucho**: se convierte en la reservada con pocos cambios. Un cambio es quitar, agregar o reemplazar una
+  letra, o intercambiar dos vecinas. Las mayúsculas y las letras repetidas seguidas (`masaaa`) no cuentan como cambio.
 
-No se revisan `si` ni `y`, porque al quitarles una letra queda una letra sola, que es un nombre válido. Como
-consecuencia, un nombre no puede ser una reservada recortada: `masa mas = 1 kg;` es error. Una letra cambiada en
-lugar de quitada (`resirte`) no entra en esta regla y la sigue reportando la fase sintáctica.
+| Reservadas | Cambios permitidos | Ejemplos de error | Siguen siendo `ID` |
+|---|---|---|---|
+| `y` | 0 (solo repetida) | `yy` | `Y`, `x` |
+| `si` | 1, solo con letras de más o al revés | `sii`, `sin`, `is`, `Si` | `ki`, `sa` |
+| `masa`, `paso`, `entre`, `suelo`, `alerta` | 1 | `masaa`, `maza`, `enter`, `alarta` | `pisos`, `centro`, `puerta` |
+| `sistema`, `resorte`, `simular`, `amortiguador` | 2 | `rezortee`, `resirte`, `cistema` | `soporte`, `simulacion` |
+
+Nunca se revisan:
+
+- los nombres con dígitos o `_` (`p1`, `masa1`, `masa_a`) ni los de una sola letra;
+- `piso`, `peso`, `mesa` y `casa`: están a una letra de `paso` o `masa`, pero son buenos nombres (lista
+  `NOMBRES_PERMITIDOS`). Si se escriben en lugar de la reservada, lo reporta la fase sintáctica.
+
+Como consecuencia, un nombre no puede parecerse mucho a una reservada: `masa masas = 1 kg;` es error.
 
 ### Lo que NO es error léxico
 
