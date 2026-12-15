@@ -23,7 +23,7 @@ use resona::diccionario::DICCIONARIO;
 use resona::error::CompileError;
 use resona::lexer::Lexer;
 use resona::parser::Parser;
-use resona::simbolos::Simbolo;
+use resona::simbolos::{Declaracion, Simbolo};
 use resona::token::{Pos, Token, TokenKind};
 
 /// Programa que aparece en el editor al abrir la ventana. `include_str!` copia
@@ -42,6 +42,8 @@ struct Analisis {
     /// Errores de la fase léxica o, si no hubo, de la sintáctica.
     errores: Vec<CompileError>,
     simbolos: Vec<Simbolo>,
+    /// Tabla de símbolos resumida: nombres declarados y palabras reservadas.
+    declaraciones: Vec<Declaracion>,
     /// Árbol sintáctico. `None` si alguna de las dos fases tuvo errores.
     arbol: Option<Arbol>,
     /// Copia del código tal como estaba al compilar. Las posiciones de los
@@ -66,10 +68,19 @@ fn analizar(codigo: &str) -> Analisis {
         }
     }
 
+    // Con errores léxicos el parser no corrió y no se sabe qué nombre es qué:
+    // la tabla resumida queda vacía.
+    let declaraciones = if errores.iter().any(|e| e.phase == "léxico") {
+        Vec::new()
+    } else {
+        lexer.simbolos.declaraciones()
+    };
+
     Analisis {
         tokens,
         errores,
-        simbolos: lexer.simbolos.lista().to_vec(),
+        simbolos: lexer.simbolos.visibles(),
+        declaraciones,
         arbol,
         codigo: String::from(codigo),
     }
@@ -81,6 +92,8 @@ enum Pestana {
     Simbolos,
     Arbol,
     Errores,
+    /// Tabla de símbolos resumida. Se abre con el botón escondido.
+    Declaraciones,
 }
 
 /// Todo lo que la ventana recuerda entre un cuadro y el siguiente.
@@ -286,6 +299,13 @@ const COLOR_COMENTARIO: Color32 = Color32::from_rgb(125, 135, 125);
 const COLOR_ERROR: Color32 = Color32::from_rgb(255, 100, 100);
 const COLOR_CORRECTO: Color32 = Color32::from_rgb(120, 200, 120);
 
+// Colores de las columnas de la tabla de símbolos resumida.
+const COLOR_TIPO: Color32 = Color32::from_rgb(86, 156, 214);
+const COLOR_IDENTIFICADOR: Color32 = Color32::from_rgb(156, 220, 254);
+// El mismo color que tienen los operadores en el editor.
+const COLOR_OPERADOR: Color32 = Color32::from_rgb(198, 146, 233);
+const COLOR_VALOR: Color32 = Color32::from_rgb(181, 206, 168);
+
 // ---------- resaltado del editor ----------
 
 /// Posición en bytes dentro de `codigo` donde empieza cada línea.
@@ -474,6 +494,95 @@ fn diccionario_de_errores(ui: &mut egui::Ui, analisis: Option<&Analisis>) {
         });
 }
 
+/// Botón escondido a la derecha de las pestañas: ocupa su lugar, pero solo se
+/// dibuja al pasar el ratón por encima o mientras su tabla está abierta.
+/// Abre la tabla de símbolos resumida; otro clic regresa a «Símbolos».
+fn boton_escondido(ui: &mut egui::Ui, pestana: &mut Pestana) {
+    let abierta = *pestana == Pestana::Declaraciones;
+    let (zona, respuesta) = ui.allocate_exact_size(egui::vec2(120.0, 20.0), egui::Sense::click());
+    if respuesta.clicked() {
+        *pestana = if abierta {
+            Pestana::Simbolos
+        } else {
+            Pestana::Declaraciones
+        };
+    }
+    if abierta || respuesta.hovered() || respuesta.has_focus() {
+        let visuales = &ui.visuals().selection;
+        if abierta {
+            ui.painter().rect_filled(zona, 3.0, visuales.bg_fill);
+        }
+        ui.painter().text(
+            zona.center(),
+            egui::Align2::CENTER_CENTER,
+            "Tabla de símbolos",
+            egui::TextStyle::Button.resolve(ui.style()),
+            if abierta {
+                visuales.stroke.color
+            } else {
+                COLOR_TEXTO
+            },
+        );
+    }
+}
+
+/// Dibuja la tabla de símbolos resumida: una fila por cada nombre declarado
+/// y por cada `si`, `alerta`, `simular` y `paso`.
+fn tabla_de_declaraciones(ui: &mut egui::Ui, declaraciones: &[Declaracion]) {
+    if declaraciones.is_empty() {
+        ui.weak(
+            "No hay declaraciones. Si el programa tiene errores léxicos, corrígelos y vuelve a compilar.",
+        );
+        return;
+    }
+    egui::Grid::new("tabla_declaraciones")
+        .striped(true)
+        .min_col_width(20.0) // para que "#" no ocupe de más y quepa LÍNEA
+        .spacing([18.0, 8.0])
+        .show(ui, |ui| {
+            for titulo in [
+                "#",
+                "TIPO",
+                "IDENTIFICADOR",
+                "OPERADOR",
+                "VALOR",
+                "UNIDAD",
+                "LÍNEA",
+            ] {
+                ui.strong(titulo);
+            }
+            ui.end_row();
+            for (n, d) in declaraciones.iter().enumerate() {
+                ui.monospace(format!("{}", n + 1));
+                ui.label(RichText::new(d.tipo).monospace().color(COLOR_TIPO));
+                match &d.identificador {
+                    Some(nombre) => ui.label(
+                        RichText::new(nombre.as_str())
+                            .monospace()
+                            .color(COLOR_IDENTIFICADOR),
+                    ),
+                    None => ui.weak("—"),
+                };
+                match &d.operador {
+                    Some(operador) => {
+                        ui.label(RichText::new(operador.as_str()).monospace().color(COLOR_OPERADOR))
+                    }
+                    None => ui.weak("—"),
+                };
+                match &d.valor {
+                    Some(valor) => ui.label(RichText::new(valor.as_str()).monospace().color(COLOR_VALOR)),
+                    None => ui.weak("—"),
+                };
+                match &d.unidad {
+                    Some(unidad) => ui.monospace(unidad.as_str()),
+                    None => ui.weak("—"),
+                };
+                ui.monospace(format!("{}", d.linea));
+                ui.end_row();
+            }
+        });
+}
+
 // ---------- ventana ----------
 
 impl eframe::App for ResonaApp {
@@ -492,7 +601,7 @@ impl eframe::App for ResonaApp {
             .show(ui, |ui| self.panel_errores(ui));
         egui::Panel::right("tablas")
             .resizable(true)
-            .default_size(470.0)
+            .default_size(620.0)
             .show(ui, |ui| self.panel_tablas(ui));
         egui::CentralPanel::default().show(ui, |ui| self.editor(ui));
     }
@@ -608,31 +717,34 @@ impl ResonaApp {
         ui.add_space(4.0);
         // Las pestañas se ven siempre. Antes de compilar no hay tokens, símbolos
         // ni árbol, pero el diccionario de errores sí se puede consultar.
-        ui.horizontal(|ui| match &self.analisis {
-            Some(analisis) => {
-                let n_tokens = analisis.tokens.len().saturating_sub(1); // sin EOF
-                let n_simbolos = analisis.simbolos.len();
-                ui.selectable_value(&mut self.pestana, Pestana::Tokens, format!("Tokens ({n_tokens})"));
-                ui.selectable_value(
-                    &mut self.pestana,
-                    Pestana::Simbolos,
-                    format!("Símbolos ({n_simbolos})"),
-                );
-                ui.selectable_value(&mut self.pestana, Pestana::Arbol, "Árbol");
-                // El título de la pestaña se pinta de rojo cuando hay errores.
-                let n_errores = analisis.errores.len();
-                let mut titulo = RichText::new(format!("Errores ({n_errores})"));
-                if n_errores > 0 {
-                    titulo = titulo.color(COLOR_ERROR);
+        ui.horizontal(|ui| {
+            match &self.analisis {
+                Some(analisis) => {
+                    let n_tokens = analisis.tokens.len().saturating_sub(1); // sin EOF
+                    let n_simbolos = analisis.simbolos.len();
+                    ui.selectable_value(&mut self.pestana, Pestana::Tokens, format!("Tokens ({n_tokens})"));
+                    ui.selectable_value(
+                        &mut self.pestana,
+                        Pestana::Simbolos,
+                        format!("Símbolos ({n_simbolos})"),
+                    );
+                    ui.selectable_value(&mut self.pestana, Pestana::Arbol, "Árbol");
+                    // El título de la pestaña se pinta de rojo cuando hay errores.
+                    let n_errores = analisis.errores.len();
+                    let mut titulo = RichText::new(format!("Errores ({n_errores})"));
+                    if n_errores > 0 {
+                        titulo = titulo.color(COLOR_ERROR);
+                    }
+                    ui.selectable_value(&mut self.pestana, Pestana::Errores, titulo);
                 }
-                ui.selectable_value(&mut self.pestana, Pestana::Errores, titulo);
+                None => {
+                    ui.selectable_value(&mut self.pestana, Pestana::Tokens, "Tokens");
+                    ui.selectable_value(&mut self.pestana, Pestana::Simbolos, "Símbolos");
+                    ui.selectable_value(&mut self.pestana, Pestana::Arbol, "Árbol");
+                    ui.selectable_value(&mut self.pestana, Pestana::Errores, "Errores");
+                }
             }
-            None => {
-                ui.selectable_value(&mut self.pestana, Pestana::Tokens, "Tokens");
-                ui.selectable_value(&mut self.pestana, Pestana::Simbolos, "Símbolos");
-                ui.selectable_value(&mut self.pestana, Pestana::Arbol, "Árbol");
-                ui.selectable_value(&mut self.pestana, Pestana::Errores, "Errores");
-            }
+            boton_escondido(ui, &mut self.pestana);
         });
         ui.separator();
 
@@ -685,6 +797,7 @@ impl ResonaApp {
                 },
                 // Ya se atendió arriba, antes de pedir la compilación.
                 Pestana::Errores => {}
+                Pestana::Declaraciones => tabla_de_declaraciones(ui, &analisis.declaraciones),
                 Pestana::Simbolos => {
                     egui::Grid::new("tabla_simbolos")
                         .striped(true)
@@ -774,4 +887,87 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    /// Dibuja un cuadro sin abrir ventana y devuelve los textos que se
+    /// pintaron, cada uno con la coordenada x donde termina.
+    fn cuadro(
+        ctx: &egui::Context,
+        eventos: Vec<egui::Event>,
+        dibujar: impl FnMut(&mut egui::Ui),
+    ) -> Vec<(String, f32)> {
+        let entrada = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events: eventos,
+            ..Default::default()
+        };
+        let mut textos = Vec::new();
+        let mut salida = ctx.run_ui(entrada, dibujar);
+        // Sin ventana no hay a quién entregarle las texturas: se descartan.
+        salida.textures_delta.clear();
+        for s in salida.shapes {
+            if let egui::Shape::Text(t) = s.shape {
+                textos.push((t.galley.text().to_string(), t.pos.x + t.galley.size().x));
+            }
+        }
+        textos
+    }
+
+    /// Invisible sin el ratón encima; un clic abre la tabla y otro la cierra.
+    #[test]
+    fn boton_escondido_aparece_abre_y_cierra() {
+        let ctx = egui::Context::default();
+        let mut pestana = Pestana::Errores;
+        let dentro = egui::pos2(60.0, 10.0);
+        let fuera = egui::pos2(500.0, 500.0);
+        let clic = |pressed| egui::Event::PointerButton {
+            pos: dentro,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Cada paso: los eventos del ratón y si el botón debe verse al final.
+        // Se dibujan dos cuadros porque egui detecta el ratón con el anterior.
+        let paso = |pestana: &mut Pestana, eventos: Vec<egui::Event>| {
+            cuadro(&ctx, eventos, |ui| boton_escondido(ui, pestana));
+            !cuadro(&ctx, vec![], |ui| boton_escondido(ui, pestana)).is_empty()
+        };
+        assert!(!paso(&mut pestana, vec![egui::Event::PointerMoved(fuera)]));
+        assert!(paso(&mut pestana, vec![egui::Event::PointerMoved(dentro)]));
+
+        paso(&mut pestana, vec![clic(true)]);
+        paso(&mut pestana, vec![clic(false)]);
+        assert!(pestana == Pestana::Declaraciones);
+        // Con la tabla abierta se ve aunque el ratón esté en otra parte.
+        assert!(paso(&mut pestana, vec![egui::Event::PointerMoved(fuera)]));
+
+        paso(&mut pestana, vec![egui::Event::PointerMoved(dentro)]);
+        paso(&mut pestana, vec![clic(true)]);
+        paso(&mut pestana, vec![clic(false)]);
+        assert!(pestana == Pestana::Simbolos);
+        assert!(!paso(&mut pestana, vec![egui::Event::PointerMoved(fuera)]));
+    }
+
+    /// La tabla del programa inicial cabe en el ancho normal del panel
+    /// (620 puntos menos los márgenes), incluida la columna LÍNEA.
+    #[test]
+    fn tabla_de_declaraciones_cabe_en_el_panel() {
+        let ctx = egui::Context::default();
+        let declaraciones = analizar(PROGRAMA_INICIAL).declaraciones;
+        // El primer cuadro mide las columnas; el segundo ya las alinea.
+        cuadro(&ctx, vec![], |ui| tabla_de_declaraciones(ui, &declaraciones));
+        let textos = cuadro(&ctx, vec![], |ui| tabla_de_declaraciones(ui, &declaraciones));
+        let (_, fin) = textos
+            .iter()
+            .find(|(t, _)| t == "LÍNEA")
+            .expect("falta la columna LÍNEA");
+        assert!(*fin < 600.0, "LÍNEA termina en {fin}");
+    }
 }

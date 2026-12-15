@@ -460,26 +460,28 @@ fn simbolos_lexico_registra_cada_aparicion() {
         .map(|s| (s.nombre.as_str(), s.categoria.as_str(), s.pos.line, s.pos.col))
         .collect();
     // Una fila por cada lexema (p1 sale dos veces), incluidas las reservadas,
-    // el `=` y la puntuación. Sin la fase sintáctica, la categoría es el token.
+    // el `=` y la puntuación, que ya tienen su categoría. La de los nombres,
+    // números y unidades es el token, porque falta la fase sintáctica; por eso
+    // la `/` de `N/m` todavía no es `Operador_Unidad`.
     let esperado = vec![
-        ("masa", "PR_MASA", 1, 1),
+        ("masa", "Reservada_Declaracion", 1, 1),
         ("p1", "ID", 1, 6),
-        ("=", "OP_ASIG", 1, 9),
+        ("=", "Operador_Asignacion", 1, 9),
         ("1", "ENTERO", 1, 11),
         ("kg", "UNIDAD", 1, 13),
-        (";", "PUNTOCOMA", 1, 15),
-        ("resorte", "PR_RESORTE", 2, 1),
+        (";", "Delimitador", 1, 15),
+        ("resorte", "Reservada_Declaracion", 2, 1),
         ("k", "ID", 2, 9),
-        ("entre", "PR_ENTRE", 2, 11),
+        ("entre", "Reservada_Conexion", 2, 11),
         ("p1", "ID", 2, 17),
-        ("y", "PR_Y", 2, 20),
-        ("suelo", "PR_SUELO", 2, 22),
-        ("=", "OP_ASIG", 2, 28),
+        ("y", "Reservada_Conexion", 2, 20),
+        ("suelo", "Nodo_Fijo", 2, 22),
+        ("=", "Operador_Asignacion", 2, 28),
         ("3", "ENTERO", 2, 30),
         ("N", "UNIDAD", 2, 32),
-        ("/", "OP_ARIT", 2, 33),
+        ("/", "Operador_Aritmetico", 2, 33),
         ("m", "UNIDAD", 2, 34),
-        (";", "PUNTOCOMA", 2, 35),
+        (";", "Delimitador", 2, 35),
     ];
     assert_eq!(tabla, esperado);
 }
@@ -509,96 +511,96 @@ fn filas(esperado: &[(&str, &str, Option<&str>)]) -> Vec<(String, String, Option
 fn simbolos_completos_del_edificio() {
     let tabla = simbolos(include_str!("../ejemplos/ok_edificio.res"));
     // Todos los lexemas del programa, en orden: las reservadas, operadores y
-    // delimitadores conservan su token como categoría.
+    // delimitadores tienen una categoría fija.
     let esperado = filas(&[
         // línea 2: sistema Edificio {
-        ("sistema", "PR_SISTEMA", None),
+        ("sistema", "Reservada_Declaracion", None),
         (
             "Edificio",
             "Nombre_Sistema",
             Some("2 masas, 2 resortes, 1 amortiguador"), // sin el si ni el simular
         ),
-        ("{", "LLAVE_A", None),
+        ("{", "Delimitador", None),
         // línea 3: masa p1 = 500 kg;
-        ("masa", "PR_MASA", None),
+        ("masa", "Reservada_Declaracion", None),
         ("p1", "Masa_Declarada", Some("500 kg")),
-        ("=", "OP_ASIG", None),
+        ("=", "Operador_Asignacion", None),
         ("500", "Valor_Masa", None),
         ("kg", "Unidad", None),
-        (";", "PUNTOCOMA", None),
+        (";", "Delimitador", None),
         // línea 4: masa p2 = 400 kg;
-        ("masa", "PR_MASA", None),
+        ("masa", "Reservada_Declaracion", None),
         ("p2", "Masa_Declarada", Some("400 kg")),
-        ("=", "OP_ASIG", None),
+        ("=", "Operador_Asignacion", None),
         ("400", "Valor_Masa", None),
         ("kg", "Unidad", None),
-        (";", "PUNTOCOMA", None),
+        (";", "Delimitador", None),
         // línea 5: resorte k1 entre suelo y p1 = 2.5e5 N/m;
-        ("resorte", "PR_RESORTE", None),
+        ("resorte", "Reservada_Declaracion", None),
         ("k1", "Resorte_Declarado", Some("2.5e5 N/m")), // como se escribió
-        ("entre", "PR_ENTRE", None),
-        ("suelo", "PR_SUELO", None),
-        ("y", "PR_Y", None),
+        ("entre", "Reservada_Conexion", None),
+        ("suelo", "Nodo_Fijo", None),
+        ("y", "Reservada_Conexion", None),
         ("p1", "Masa_Conectada", None),
-        ("=", "OP_ASIG", None),
+        ("=", "Operador_Asignacion", None),
         ("2.5e5", "Valor_Resorte", None),
         ("N", "Unidad", None),
-        ("/", "OP_ARIT", None),
+        ("/", "Operador_Unidad", None),
         ("m", "Unidad", None),
-        (";", "PUNTOCOMA", None),
+        (";", "Delimitador", None),
         // línea 6: resorte k2 entre p1 y p2 = 1.8e5 N/m;
-        ("resorte", "PR_RESORTE", None),
+        ("resorte", "Reservada_Declaracion", None),
         ("k2", "Resorte_Declarado", Some("1.8e5 N/m")),
-        ("entre", "PR_ENTRE", None),
+        ("entre", "Reservada_Conexion", None),
         ("p1", "Masa_Conectada", None),
-        ("y", "PR_Y", None),
+        ("y", "Reservada_Conexion", None),
         ("p2", "Masa_Conectada", None),
-        ("=", "OP_ASIG", None),
+        ("=", "Operador_Asignacion", None),
         ("1.8e5", "Valor_Resorte", None),
         ("N", "Unidad", None),
-        ("/", "OP_ARIT", None),
+        ("/", "Operador_Unidad", None),
         ("m", "Unidad", None),
-        (";", "PUNTOCOMA", None),
+        (";", "Delimitador", None),
         // línea 7: amortiguador c1 entre suelo y p1 = 900 N*s/m;
-        ("amortiguador", "PR_AMORTIGUADOR", None),
+        ("amortiguador", "Reservada_Declaracion", None),
         ("c1", "Amortiguador_Declarado", Some("900 N*s/m")),
-        ("entre", "PR_ENTRE", None),
-        ("suelo", "PR_SUELO", None),
-        ("y", "PR_Y", None),
+        ("entre", "Reservada_Conexion", None),
+        ("suelo", "Nodo_Fijo", None),
+        ("y", "Reservada_Conexion", None),
         ("p1", "Masa_Conectada", None),
-        ("=", "OP_ASIG", None),
+        ("=", "Operador_Asignacion", None),
         ("900", "Valor_Amortiguador", None),
         ("N", "Unidad", None),
-        ("*", "OP_ARIT", None),
+        ("*", "Operador_Unidad", None),
         ("s", "Unidad", None),
-        ("/", "OP_ARIT", None),
+        ("/", "Operador_Unidad", None),
         ("m", "Unidad", None),
-        (";", "PUNTOCOMA", None),
+        (";", "Delimitador", None),
         // línea 8: si (p1.desp > 0.05 m) { alerta "limite"; }
-        ("si", "PR_SI", None),
-        ("(", "PAR_A", None),
+        ("si", "Reservada_Control", None),
+        ("(", "Agrupacion", None),
         ("p1", "Variable_Usada", None),
-        (".", "PUNTO", None),
+        (".", "Acceso_Propiedad", None),
         ("desp", "Propiedad", None),
-        (">", "OP_REL", None),
+        (">", "Operador_Relacional", None),
         ("0.05", "Constante_Condicion", None),
         ("m", "Unidad", None),
-        (")", "PAR_C", None),
-        ("{", "LLAVE_A", None),
-        ("alerta", "PR_ALERTA", None),
+        (")", "Agrupacion", None),
+        ("{", "Delimitador", None),
+        ("alerta", "Reservada_Accion", None),
         ("\"limite\"", "Mensaje_Alerta", None),
-        (";", "PUNTOCOMA", None),
-        ("}", "LLAVE_C", None),
+        (";", "Delimitador", None),
+        ("}", "Delimitador", None),
         // línea 9: simular 10 s paso 0.01 s;
-        ("simular", "PR_SIMULAR", None),
+        ("simular", "Reservada_Accion", None),
         ("10", "Duracion_Simulacion", None),
         ("s", "Unidad", None),
-        ("paso", "PR_PASO", None),
+        ("paso", "Reservada_Accion", None),
         ("0.01", "Paso_Simulacion", None),
         ("s", "Unidad", None),
-        (";", "PUNTOCOMA", None),
+        (";", "Delimitador", None),
         // línea 10: }
-        ("}", "LLAVE_C", None),
+        ("}", "Delimitador", None),
     ]);
     assert_eq!(tabla, esperado);
 }
@@ -618,7 +620,7 @@ fn fila<'a>(
 fn simbolos_exponente_de_unidad() {
     let tabla = simbolos("sistema S { masa x = 9.81 m/s^2; }");
     assert_eq!(fila(&tabla, "2").1, "Exponente_Unidad");
-    assert_eq!(fila(&tabla, "^").1, "OP_ARIT");
+    assert_eq!(fila(&tabla, "^").1, "Operador_Unidad");
 }
 
 #[test]
@@ -627,15 +629,15 @@ fn simbolos_con_errores_se_clasifica_lo_que_se_alcanzo() {
     // no hay valor, pero lo ya analizado sí tiene su categoría.
     let tabla = simbolos("sistema S { masa p1 = 500 kg }");
     let esperado = filas(&[
-        ("sistema", "PR_SISTEMA", None),
+        ("sistema", "Reservada_Declaracion", None),
         ("S", "Nombre_Sistema", None),
-        ("{", "LLAVE_A", None),
-        ("masa", "PR_MASA", None),
+        ("{", "Delimitador", None),
+        ("masa", "Reservada_Declaracion", None),
         ("p1", "Masa_Declarada", None),
-        ("=", "OP_ASIG", None),
+        ("=", "Operador_Asignacion", None),
         ("500", "Valor_Masa", None),
         ("kg", "Unidad", None),
-        ("}", "LLAVE_C", None),
+        ("}", "Delimitador", None),
     ]);
     assert_eq!(tabla, esperado);
 }
@@ -683,6 +685,156 @@ fn simbolos_valor_del_sistema_es_su_contenido() {
     assert_eq!(
         valor_del_sistema("sistema S { masa p = 1 kg masa q = 2 kg; }"),
         None
+    );
+}
+
+/// En un programa sin errores ninguna categoría es el nombre de un token, y
+/// el mismo signo se distingue según su papel: `/` de unidad o de división.
+#[test]
+fn simbolos_ninguna_categoria_es_un_token() {
+    let src = "sistema S {\nmasa a = -(6 kg / 2) ^ 1 + 3 kg - 1 kg;\nresorte k entre suelo y a = 5 N/m;\nsi (!(a.desp >= 1 m) && a.vel == 2 m/s || 1 < 2) { alerta \"x\"; }\nsimular 1 s paso 0.1 s;\n}";
+    let mut lexer = Lexer::new(src);
+    let tokens = lexer.tokenize().unwrap();
+    Parser::new(tokens).analizar(&mut lexer.simbolos).unwrap();
+    for s in lexer.simbolos.lista() {
+        assert_ne!(s.categoria, s.token, "'{}' no tiene categoría", s.nombre);
+    }
+    let barras: Vec<(u32, &str)> = lexer
+        .simbolos
+        .lista()
+        .iter()
+        .filter(|s| s.nombre == "/")
+        .map(|s| (s.pos.line, s.categoria.as_str()))
+        .collect();
+    assert_eq!(
+        barras,
+        [
+            (2, "Operador_Aritmetico"),
+            (3, "Operador_Unidad"),
+            (4, "Operador_Unidad")
+        ]
+    );
+}
+
+/// Al mostrar la tabla se omiten `;`, `{` y `}`; los paréntesis y el punto
+/// se quedan. Una cadena que contiene esos caracteres no se omite.
+#[test]
+fn simbolos_visibles_sin_llaves_ni_punto_y_coma() {
+    let mut lexer = Lexer::new("sistema S { si (p.d > 1) { alerta \"{;}\"; } }");
+    let tokens = lexer.tokenize().unwrap();
+    Parser::new(tokens).analizar(&mut lexer.simbolos).unwrap();
+    let visibles = lexer.simbolos.visibles();
+    let nombres: Vec<&str> = visibles.iter().map(|s| s.nombre.as_str()).collect();
+    assert_eq!(
+        nombres,
+        [
+            "sistema", "S", "si", "(", "p", ".", "d", ">", "1", ")", "alerta", "\"{;}\""
+        ]
+    );
+}
+
+/// Filas de la tabla resumida, una por renglón, como las muestra la interfaz:
+/// `tipo | identificador | operador | valor | unidad | línea`, con `—` en
+/// lo que no tiene.
+fn declaraciones(src: &str) -> Vec<String> {
+    let mut lexer = Lexer::new(src);
+    let (tokens, _) = lexer.analizar();
+    let _ = Parser::new(tokens).analizar(&mut lexer.simbolos);
+    let o_raya = |x: Option<String>| x.unwrap_or(String::from("—"));
+    lexer
+        .simbolos
+        .declaraciones()
+        .into_iter()
+        .map(|d| {
+            format!(
+                "{} | {} | {} | {} | {} | {}",
+                d.tipo,
+                o_raya(d.identificador),
+                o_raya(d.operador),
+                o_raya(d.valor),
+                o_raya(d.unidad),
+                d.linea
+            )
+        })
+        .collect()
+}
+
+/// Una fila por cada nombre declarado y por cada `si`, `alerta`, `simular` y
+/// `paso`. No tienen fila `entre`, `y`, `suelo` ni los usos de `p1`.
+#[test]
+fn declaraciones_del_edificio() {
+    assert_eq!(
+        declaraciones(include_str!("../ejemplos/ok_edificio.res")),
+        [
+            "sistema | Edificio | — | — | — | 2",
+            "masa | p1 | = | 500 | kg | 3",
+            "masa | p2 | = | 400 | kg | 4",
+            "resorte | k1 | = | 2.5e5 | N/m | 5",
+            "resorte | k2 | = | 1.8e5 | N/m | 6",
+            "amortiguador | c1 | = | 900 | N*s/m | 7",
+            "si | — | > | p1.desp > 0.05 m | — | 8",
+            "alerta | — | — | \"limite\" | — | 8",
+            "simular | — | — | 10 | s | 9",
+            "paso | — | — | 0.01 | s | 9",
+        ]
+    );
+}
+
+/// Sentencias incompletas: la palabra conserva su fila, sin valor, y no toma
+/// por error lexemas de la sentencia siguiente.
+#[test]
+fn declaraciones_de_reservadas_incompletas() {
+    assert_eq!(
+        declaraciones("sistema S {\nsimular 10 s;\nsimular 1 s paso ;\nsi () { alerta ; }\nsi (1 > 0 { }\n}")
+            [1..],
+        [
+            "simular | — | — | — | — | 2",
+            "simular | — | — | 1 | s | 3",
+            "paso | — | — | — | — | 3",
+            "si | — | — | — | — | 4",
+            "alerta | — | — | — | — | 4",
+            "si | — | — | — | — | 5",
+        ]
+    );
+}
+
+#[test]
+fn declaraciones_separan_numero_y_unidad() {
+    let src =
+        "sistema S {\nmasa a = 5;\nmasa b = -3 m/s^2;\nmasa c = 500 kg * 2;\nmasa d = a;\nmasa e = 2 ^ 3;\n}";
+    assert_eq!(
+        declaraciones(src)[1..],
+        [
+            "masa | a | = | 5 | — | 2",
+            "masa | b | = | -3 | m/s^2 | 3",
+            // Una expresión no tiene una unidad única: va completa en el valor.
+            "masa | c | =, * | 500 kg * 2 | — | 4",
+            "masa | d | = | a | — | 5",
+            "masa | e | =, ^ | 2 ^ 3 | — | 6",
+        ]
+    );
+}
+
+/// Los operadores salen en orden y sin repetir; los de las unidades no cuentan.
+#[test]
+fn declaraciones_operadores_de_la_condicion() {
+    let src = "sistema S {\nsi (p.a > 9.81 m/s^2 && p.v > 1 m/s || !(p.d <= 2 m)) { }\n}";
+    assert_eq!(
+        declaraciones(src)[1],
+        "si | — | >, &&, ||, !, <= | p.a > 9.81 m/s^2 && p.v > 1 m/s || !(p.d <= 2 m) | — | 2"
+    );
+}
+
+/// Una declaración con error conserva su fila, solo con el nombre.
+#[test]
+fn declaraciones_con_error_quedan_sin_valor() {
+    assert_eq!(
+        declaraciones("sistema S {\nmasa a = ;\nmasa b = 2 kg;\n}"),
+        [
+            "sistema | S | — | — | — | 1",
+            "masa | a | — | — | — | 2",
+            "masa | b | = | 2 | kg | 3",
+        ]
     );
 }
 

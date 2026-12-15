@@ -1157,7 +1157,8 @@ impl Parser {
             if !matches!(self.peek2(), TokenKind::Unidad(_)) {
                 break;
             }
-            self.advance(); // "*" o "/"
+            let pos = self.advance().pos; // "*" o "/"
+            self.clasificar(pos, "Operador_Unidad");
             factores.push(self.factor_u(divide));
         }
         factores
@@ -1180,7 +1181,8 @@ impl Parser {
         if self.es_arit('^')
             && let TokenKind::Entero(n) = *self.peek2()
         {
-            self.advance(); // "^"
+            let pos = self.advance().pos; // "^"
+            self.clasificar(pos, "Operador_Unidad");
             let pos = self.advance().pos; // ENTERO
             self.clasificar(pos, "Exponente_Unidad");
             exponente = n;

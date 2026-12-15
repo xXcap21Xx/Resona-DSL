@@ -87,7 +87,7 @@ fn main() {
             "#", "NOMBRE", "CATEGORÍA", "LÍNEA", "COLUMNA"
         );
         // `enumerate` entrega cada elemento junto con su número (desde 0).
-        for (n, s) in lexer.simbolos.lista().iter().enumerate() {
+        for (n, s) in lexer.simbolos.visibles().iter().enumerate() {
             let valor = s.valor.as_deref().unwrap_or("-");
             println!(
                 "{:<4} {:<14} {:<24} {:<6} {:<8} {}",
