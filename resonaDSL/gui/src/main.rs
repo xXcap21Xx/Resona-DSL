@@ -985,8 +985,8 @@ mod pruebas {
         assert!(despues.iter().any(|(t, _)| t == "PR_SISTEMA"));
     }
 
-    /// «Símbolos» muestra la tabla por lexema; la de declaraciones y su botón
-    /// no se ven.
+    /// «Símbolos» muestra la tabla por lexema, con las llaves; la de
+    /// declaraciones y su botón no se ven.
     #[test]
     fn la_pestana_simbolos_muestra_la_tabla_por_lexema() {
         let ctx = egui::Context::default();
@@ -998,6 +998,9 @@ mod pruebas {
         let se_ve = |texto: &str| textos.iter().any(|(t, _)| t == texto);
         assert!(se_ve("COLUMNA"));
         assert!(se_ve("Reservada_Declaracion"));
+        // Las llaves salen como delimitadores; el `;` no.
+        assert!(se_ve("{") && se_ve("}") && se_ve("Delimitador"));
+        assert!(!se_ve(";"));
         assert!(!se_ve("CONECTA"));
         assert!(!se_ve("Declaraciones"));
         let n = app.analisis.as_ref().map_or(0, |a| a.simbolos.len());

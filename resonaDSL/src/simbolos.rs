@@ -9,8 +9,9 @@
 //! De ella sale también la tabla resumida, con una fila por cada nombre
 //! declarado (ver `Declaracion` y `declaraciones`).
 //!
-//! Al mostrarla completa se omiten `;`, `{` y `}` (ver `visibles`), pero se guardan
-//! porque marcan dónde termina cada sentencia.
+//! Al mostrarla completa se omite el `;` (ver `visibles`), pero se guarda
+//! porque marca dónde termina cada sentencia. Las llaves `{` y `}` sí se
+//! muestran: son los delimitadores que abren y cierran cada bloque.
 //!
 //! Se llena en dos pasos:
 //! 1. **Fase léxica.** Según la especificación, el analizador léxico inserta
@@ -131,12 +132,12 @@ impl TablaSimbolos {
         }
     }
 
-    /// Los símbolos que se muestran al usuario: todos menos `;`, `{` y `}`,
-    /// que solo separan sentencias y bloques.
+    /// Los símbolos que se muestran al usuario: todos menos el `;`, que solo
+    /// separa sentencias. Las llaves `{` y `}` sí se muestran.
     pub fn visibles(&self) -> Vec<Simbolo> {
         self.simbolos
             .iter()
-            .filter(|s| !matches!(s.token.as_str(), "PUNTOCOMA" | "LLAVE_A" | "LLAVE_C"))
+            .filter(|s| s.token != "PUNTOCOMA")
             .cloned()
             .collect()
     }

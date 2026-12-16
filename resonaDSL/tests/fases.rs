@@ -887,10 +887,10 @@ fn simbolos_ninguna_categoria_es_un_token() {
     );
 }
 
-/// Al mostrar la tabla se omiten `;`, `{` y `}`; los paréntesis y el punto
+/// Al mostrar la tabla se omite el `;`; las llaves, los paréntesis y el punto
 /// se quedan. Una cadena que contiene esos caracteres no se omite.
 #[test]
-fn simbolos_visibles_sin_llaves_ni_punto_y_coma() {
+fn simbolos_visibles_con_llaves_sin_punto_y_coma() {
     let mut lexer = Lexer::new("sistema S { si (p.d > 1) { alerta \"{;}\"; } }");
     let tokens = lexer.tokenize().unwrap();
     Parser::new(tokens).analizar(&mut lexer.simbolos).unwrap();
@@ -899,7 +899,7 @@ fn simbolos_visibles_sin_llaves_ni_punto_y_coma() {
     assert_eq!(
         nombres,
         [
-            "sistema", "S", "si", "(", "p", ".", "d", ">", "1", ")", "alerta", "\"{;}\""
+            "sistema", "S", "{", "si", "(", "p", ".", "d", ">", "1", ")", "{", "alerta", "\"{;}\"", "}", "}"
         ]
     );
 }
