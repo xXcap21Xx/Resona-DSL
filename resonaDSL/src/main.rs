@@ -13,7 +13,7 @@ use std::{env, fs, process};
 use resona::error::CompileError;
 use resona::lexer::Lexer;
 use resona::parser::Parser;
-use resona::token::{SIGNIFICADO_PRIORIDAD, tabla_de_tokens};
+use resona::token::tabla_de_tokens;
 
 /// Imprime todos los errores con su línea de código y termina con código 1.
 /// El tipo de retorno `!` significa que esta función nunca regresa.
@@ -80,7 +80,6 @@ fn main() {
     if mode == Some("--tokens") {
         // La tabla de tokens es fija: describe el lenguaje, no este programa.
         println!("TABLA DE TOKENS");
-        println!("{SIGNIFICADO_PRIORIDAD}");
         imprimir_fila("PRIOR.", "TOKEN", "PATRÓN (ER)", "ACCIÓN");
         for fila in tabla_de_tokens() {
             imprimir_fila(

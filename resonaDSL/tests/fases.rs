@@ -828,21 +828,22 @@ fn simbolos_ninguna_categoria_es_un_token() {
     );
 }
 
-/// Al mostrar la tabla se omite el `;`; las llaves, los paréntesis y el punto
-/// se quedan. Una cadena que contiene esos caracteres no se omite.
+/// La tabla tiene todos los delimitadores: llaves, paréntesis, punto y `;`.
 #[test]
-fn simbolos_visibles_con_llaves_sin_punto_y_coma() {
+fn simbolos_con_todos_los_delimitadores() {
     let mut lexer = Lexer::new("sistema S { si (p.d > 1) { alerta \"{;}\"; } }");
     let tokens = lexer.tokenize().unwrap();
     Parser::new(tokens).analizar(&mut lexer.simbolos).unwrap();
-    let visibles = lexer.simbolos.visibles();
-    let nombres: Vec<&str> = visibles.iter().map(|s| s.nombre.as_str()).collect();
+    let nombres: Vec<&str> = lexer.simbolos.lista().iter().map(|s| s.nombre.as_str()).collect();
     assert_eq!(
         nombres,
         [
-            "sistema", "S", "{", "si", "(", "p", ".", "d", ">", "1", ")", "{", "alerta", "\"{;}\"", "}", "}"
+            "sistema", "S", "{", "si", "(", "p", ".", "d", ">", "1", ")", "{", "alerta", "\"{;}\"", ";", "}",
+            "}"
         ]
     );
+    let punto_y_coma = lexer.simbolos.lista().iter().find(|s| s.nombre == ";").unwrap();
+    assert_eq!(punto_y_coma.categoria, "Delimitador");
 }
 
 /// Filas de la tabla de símbolos que se muestra, una por renglón:

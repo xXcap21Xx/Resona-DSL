@@ -24,7 +24,7 @@ use resona::error::CompileError;
 use resona::lexer::Lexer;
 use resona::parser::Parser;
 use resona::simbolos::{Declaracion, Simbolo};
-use resona::token::{Clase, Pos, SIGNIFICADO_PRIORIDAD, TokenKind, tabla_de_tokens};
+use resona::token::{Clase, Pos, TokenKind, tabla_de_tokens};
 
 /// Programa que aparece en el editor al abrir la ventana. `include_str!` copia
 /// el archivo dentro del ejecutable. Otros programas se cargan con «Abrir».
@@ -73,7 +73,7 @@ fn analizar(codigo: &str) -> Analisis {
 
     Analisis {
         errores,
-        simbolos: lexer.simbolos.visibles(),
+        simbolos: lexer.simbolos.lista().to_vec(),
         declaraciones,
         arbol,
         codigo: String::from(codigo),
@@ -499,8 +499,6 @@ fn celda(ui: &mut egui::Ui, ancho: f32, texto: RichText) {
 /// Dibuja la tabla de tokens: una fila por cada clase de token, de mayor a
 /// menor prioridad. Es fija: no depende del programa ni de la compilación.
 fn dibujar_tabla_de_tokens(ui: &mut egui::Ui) {
-    celda(ui, 580.0, RichText::new(SIGNIFICADO_PRIORIDAD).weak());
-    ui.add_space(4.0);
     egui::Grid::new("tabla_tokens")
         .striped(true)
         .min_col_width(20.0)
@@ -985,7 +983,7 @@ mod pruebas {
         // Solo cambian las etiquetas de las pestañas («Errores (0)», ...);
         // las celdas de la tabla son las mismas, en el mismo orden.
         let celdas = |v: &[(String, f32)]| -> Vec<String> {
-            let inicio = v.iter().position(|(t, _)| t == SIGNIFICADO_PRIORIDAD).unwrap();
+            let inicio = v.iter().position(|(t, _)| t == "Prior.").unwrap();
             v[inicio..].iter().map(|(t, _)| t.clone()).collect()
         };
         assert_eq!(celdas(&antes), celdas(&despues));
@@ -1004,9 +1002,8 @@ mod pruebas {
         let se_ve = |texto: &str| textos.iter().any(|(t, _)| t == texto);
         assert!(se_ve("COLUMNA"));
         assert!(se_ve("Reservada_Declaracion"));
-        // Las llaves salen como delimitadores; el `;` no.
-        assert!(se_ve("{") && se_ve("}") && se_ve("Delimitador"));
-        assert!(!se_ve(";"));
+        // Las llaves y el `;` salen como delimitadores.
+        assert!(se_ve("{") && se_ve("}") && se_ve(";") && se_ve("Delimitador"));
         assert!(!se_ve("CONECTA"));
         assert!(!se_ve("Declaraciones"));
         let n = app.analisis.as_ref().map_or(0, |a| a.simbolos.len());
@@ -1020,8 +1017,8 @@ mod pruebas {
         let ctx = egui::Context::default();
         cuadro(&ctx, vec![], dibujar_tabla_de_tokens);
         let textos = cuadro(&ctx, vec![], dibujar_tabla_de_tokens);
-        // Se revisa hasta la última fila.
-        assert!(textos.iter().any(|(t, _)| t == SIGNIFICADO_PRIORIDAD));
+        // La tabla empieza directo con los encabezados y llega a la última fila.
+        assert_eq!(textos.first().map(|(t, _)| t.as_str()), Some("Prior."));
         assert!(textos.iter().any(|(t, _)| t == "ERROR_LEX"));
         assert!(textos.iter().any(|(t, _)| t == "Acción"));
         assert!(!textos.iter().any(|(t, _)| t == "Ejemplos"));

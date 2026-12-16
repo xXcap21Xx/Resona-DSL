@@ -252,9 +252,6 @@ impl FilaToken {
     }
 }
 
-/// Qué significa la columna «Prior.»; se muestra encima de la tabla de tokens.
-pub const SIGNIFICADO_PRIORIDAD: &str = "Prioridad: orden de evaluación cuando dos patrones coinciden. Mayor prioridad = se evalúa primero (1 es la mayor). Los tokens con el mismo número nunca coinciden entre sí.";
-
 /// Todas las clases de tokens: cada lista interna es un nivel de prioridad,
 /// de mayor a menor.
 ///
