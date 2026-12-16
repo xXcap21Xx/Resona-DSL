@@ -24,7 +24,7 @@ use resona::error::CompileError;
 use resona::lexer::Lexer;
 use resona::parser::Parser;
 use resona::simbolos::{Declaracion, Simbolo};
-use resona::token::{Pos, Token, TokenKind};
+use resona::token::{Pos, SIGNIFICADO_PRIORIDAD, Token, TokenKind, tabla_de_tokens};
 
 /// Programa que aparece en el editor al abrir la ventana. `include_str!` copia
 /// el archivo dentro del ejecutable. Otros programas se cargan con «Abrir».
@@ -494,6 +494,49 @@ fn diccionario_de_errores(ui: &mut egui::Ui, analisis: Option<&Analisis>) {
         });
 }
 
+/// Una celda de ancho fijo: el texto que no cabe sigue en el renglón de abajo.
+fn celda(ui: &mut egui::Ui, ancho: f32, texto: RichText) {
+    ui.vertical(|ui| {
+        ui.set_width(ancho);
+        ui.add(egui::Label::new(texto).wrap());
+    });
+}
+
+/// Dibuja la tabla de tokens: una fila por cada clase de token, de mayor a
+/// menor prioridad, con los lexemas del programa que pertenecen a ella.
+fn dibujar_tabla_de_tokens(ui: &mut egui::Ui, tokens: &[Token]) {
+    celda(ui, 580.0, RichText::new(SIGNIFICADO_PRIORIDAD).weak());
+    ui.add_space(4.0);
+    egui::Grid::new("tabla_tokens")
+        .striped(true)
+        .min_col_width(20.0)
+        .spacing([12.0, 6.0])
+        .show(ui, |ui| {
+            for titulo in ["Prior.", "Token", "Patrón (ER)", "Acción"] {
+                ui.strong(titulo);
+            }
+            celda(ui, 100.0, RichText::new("Lexemas en tu código").strong());
+            ui.end_row();
+            for fila in tabla_de_tokens(tokens) {
+                ui.monospace(fila.prioridad.to_string());
+                ui.label(
+                    RichText::new(fila.kind.nombre())
+                        .monospace()
+                        .color(color_token(&fila.kind)),
+                );
+                celda(ui, 120.0, RichText::new(fila.kind.patron()).monospace());
+                celda(ui, 160.0, RichText::new(fila.kind.accion()).monospace());
+                if fila.lexemas.is_empty() {
+                    ui.weak("—");
+                } else {
+                    // Un lexema por renglón.
+                    celda(ui, 100.0, RichText::new(fila.lexemas.join("\n")).monospace());
+                }
+                ui.end_row();
+            }
+        });
+}
+
 /// Botón escondido a la derecha de las pestañas: ocupa su lugar, pero solo se
 /// dibuja al pasar el ratón por encima o mientras su tabla está abierta.
 /// Abre la tabla de símbolos resumida; otro clic regresa a «Símbolos».
@@ -760,29 +803,7 @@ impl ResonaApp {
                 return;
             };
             match self.pestana {
-                Pestana::Tokens => {
-                    egui::Grid::new("tabla_tokens")
-                        .striped(true)
-                        .spacing([18.0, 4.0])
-                        .show(ui, |ui| {
-                            for titulo in ["LÍN:COL", "LEXEMA", "TOKEN", "ATRIBUTO", "ACCIÓN"] {
-                                ui.strong(titulo);
-                            }
-                            ui.end_row();
-                            for t in &analisis.tokens {
-                                ui.monospace(format!("{}:{}", t.pos.line, t.pos.col));
-                                ui.monospace(t.lexema.as_str());
-                                ui.label(
-                                    RichText::new(t.kind.nombre())
-                                        .monospace()
-                                        .color(color_token(&t.kind)),
-                                );
-                                ui.monospace(t.kind.atributo());
-                                ui.label(t.kind.accion());
-                                ui.end_row();
-                            }
-                        });
-                }
+                Pestana::Tokens => dibujar_tabla_de_tokens(ui, &analisis.tokens),
                 Pestana::Arbol => match &analisis.arbol {
                     // El mismo dibujo que muestra `resona <archivo> --ast`.
                     Some(arbol) => {
@@ -903,7 +924,7 @@ mod pruebas {
         let entrada = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
+                egui::vec2(800.0, 3000.0), // alta: lo que no cabe no se pinta
             )),
             events: eventos,
             ..Default::default()
@@ -953,6 +974,23 @@ mod pruebas {
         paso(&mut pestana, vec![clic(false)]);
         assert!(pestana == Pestana::Simbolos);
         assert!(!paso(&mut pestana, vec![egui::Event::PointerMoved(fuera)]));
+    }
+
+    /// Las cinco columnas de la tabla de tokens caben en el ancho normal del
+    /// panel: las acciones largas se parten en renglones.
+    #[test]
+    fn tabla_de_tokens_cabe_en_el_panel() {
+        let ctx = egui::Context::default();
+        let tokens = analizar(PROGRAMA_INICIAL).tokens;
+        cuadro(&ctx, vec![], |ui| dibujar_tabla_de_tokens(ui, &tokens));
+        let textos = cuadro(&ctx, vec![], |ui| dibujar_tabla_de_tokens(ui, &tokens));
+        // Se revisa hasta la última fila.
+        assert!(textos.iter().any(|(t, _)| t == SIGNIFICADO_PRIORIDAD));
+        assert!(textos.iter().any(|(t, _)| t.contains("Edificio\np1\np2")));
+        assert!(textos.iter().any(|(t, _)| t == "ERROR_LEX"));
+        for (texto, fin) in textos {
+            assert!(fin < 600.0, "'{texto}' termina en {fin}");
+        }
     }
 
     /// La tabla del programa inicial cabe en el ancho normal del panel

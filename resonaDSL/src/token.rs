@@ -112,48 +112,51 @@ impl TokenKind {
         }
     }
 
-    /// Valor del atributo como texto, o `—` si el token no lleva atributo.
-    pub fn atributo(&self) -> String {
+    /// El patrón del token como expresión regular (ER): la columna «Patrón»
+    /// de la tabla de tokens. Solo describe la clase; quien reconoce los
+    /// lexemas es el autómata escrito a mano en `lexer.rs`.
+    ///
+    /// `r"..."` es un texto donde `\` se escribe tal cual, sin duplicarla;
+    /// con `r#"..."#` además puede llevar comillas adentro.
+    pub fn patron(&self) -> &'static str {
         match self {
-            // `{s:?}` imprime el texto entre comillas y con los escapes visibles.
-            TokenKind::Unidad(s) | TokenKind::Id(s) | TokenKind::Cadena(s) => format!("{s:?}"),
-            TokenKind::OpRel(s) | TokenKind::OpLog(s) => format!("{s:?}"),
-            TokenKind::OpArit(c) => format!("\"{c}\""),
-            TokenKind::Entero(n) => format!("{n}"),
-            // `{x:?}` conserva el punto decimal: 250000.0 en lugar de 250000.
-            TokenKind::Real(x) => format!("{x:?}"),
-            _ => String::from("—"),
+            TokenKind::PrSistema => "sistema",
+            TokenKind::PrMasa => "masa",
+            TokenKind::PrResorte => "resorte",
+            TokenKind::PrAmortiguador => "amortiguador",
+            TokenKind::PrEntre => "entre",
+            TokenKind::PrY => "y",
+            TokenKind::PrSuelo => "suelo",
+            TokenKind::PrSi => "si",
+            TokenKind::PrAlerta => "alerta",
+            TokenKind::PrSimular => "simular",
+            TokenKind::PrPaso => "paso",
+            TokenKind::Unidad(_) => "kg|g|m|cm|mm|s|ms|N|kN|Hz",
+            TokenKind::Id(_) => "[A-Za-z_][A-Za-z_0-9]*",
+            TokenKind::Real(_) => r"[0-9]+(\.[0-9]+([eE][+-]?[0-9]+)?|[eE][+-]?[0-9]+)",
+            TokenKind::Entero(_) => "[0-9]+",
+            TokenKind::Cadena(_) => r#""([^"\\\n]|\\[nt"\\])*""#,
+            TokenKind::OpRel(_) => "==|!=|<=|>=|<|>",
+            TokenKind::OpLog(_) => r"&&|\|\||!",
+            TokenKind::OpAsig => "=",
+            TokenKind::OpArit(_) => r"[+\-*/^]",
+            TokenKind::LlaveA => r"\{",
+            TokenKind::LlaveC => r"\}",
+            TokenKind::ParA => r"\(",
+            TokenKind::ParC => r"\)",
+            TokenKind::PuntoComa => ";",
+            TokenKind::Punto => r"\.",
+            // No tienen una ER propia: son lo que queda fuera de las demás.
+            TokenKind::ErrorLex => "ningún patrón anterior",
+            TokenKind::Eof => "fin del archivo",
         }
     }
 
     /// Lo que hace el analizador léxico al reconocer este token: la columna
-    /// «Acción» de la tabla de tokens de la especificación (sección 3).
+    /// «Acción» de la tabla de tokens. Siempre es devolver el token con su
+    /// lexema: `return Token(ID, lexema)`.
     pub fn accion(&self) -> String {
-        let base = match self {
-            TokenKind::Unidad(_) | TokenKind::OpArit(_) => {
-                format!("Emitir {} con el símbolo como atributo", self.nombre())
-            }
-            TokenKind::OpRel(_) | TokenKind::OpLog(_) => {
-                format!("Emitir {} con el operador como atributo", self.nombre())
-            }
-            TokenKind::Id(_) => String::from("Consultar la tabla de reservadas; si no está, emitir ID"),
-            TokenKind::Entero(_) => String::from("Convertir a entero y emitir ENTERO"),
-            TokenKind::Real(_) => String::from("Convertir a real y emitir REAL"),
-            TokenKind::Cadena(_) => String::from("Quitar las comillas, resolver los escapes y emitir CADENA"),
-            TokenKind::ErrorLex => {
-                String::from("Reportar error con línea y columna y seguir con el siguiente carácter")
-            }
-            // EOF no está en la especificación; lo agrega el analizador.
-            TokenKind::Eof => String::from("Emitir EOF para avisar a la fase sintáctica"),
-            // Palabras reservadas, `=` y delimitadores: solo se emiten.
-            _ => format!("Emitir {}", self.nombre()),
-        };
-        // Todo lexema válido se inserta además en la tabla de símbolos (ver
-        // `analizar_crudo` en el lexer). ERROR_LEX y EOF no son lexemas válidos.
-        match self {
-            TokenKind::ErrorLex | TokenKind::Eof => base,
-            _ => format!("{base} e insertar el lexema en la tabla de símbolos"),
-        }
+        format!("return Token({}, lexema)", self.nombre())
     }
 }
 
@@ -188,4 +191,83 @@ pub fn keyword(word: &str) -> Option<TokenKind> {
         }
         _ => None,
     }
+}
+
+/// Una fila de la tabla de tokens: una clase y los lexemas del programa que
+/// pertenecen a ella. El nombre, el patrón y la acción salen de `kind`.
+#[derive(Debug, Clone)]
+pub struct FilaToken {
+    /// 1 es la más alta. Ver `clases_por_prioridad`.
+    pub prioridad: usize,
+    /// La clase. Su atributo va vacío: la fila no es de un lexema concreto.
+    pub kind: TokenKind,
+    /// Los lexemas de esta clase, sin repetir y en orden de aparición.
+    pub lexemas: Vec<String>,
+}
+
+/// Qué significa la columna «Prior.»; se muestra encima de la tabla de tokens.
+pub const SIGNIFICADO_PRIORIDAD: &str = "Prioridad: orden de evaluación cuando dos patrones coinciden. Mayor prioridad = se evalúa primero (1 es la mayor).";
+
+/// Todas las clases de tokens, de mayor a menor prioridad.
+///
+/// Primero gana el lexema más largo (`<=` es un solo token, no `<` y `=`). La
+/// prioridad desempata cuando dos patrones aceptan el **mismo** lexema: `masa`
+/// y `kg` también cumplen el patrón de ID, por eso las reservadas y las
+/// unidades van antes. `ERROR_LEX` va al final: solo si no hubo otro.
+///
+/// No está EOF, porque no tiene lexema.
+fn clases_por_prioridad() -> Vec<TokenKind> {
+    vec![
+        TokenKind::PrSistema,
+        TokenKind::PrMasa,
+        TokenKind::PrResorte,
+        TokenKind::PrAmortiguador,
+        TokenKind::PrEntre,
+        TokenKind::PrY,
+        TokenKind::PrSuelo,
+        TokenKind::PrSi,
+        TokenKind::PrAlerta,
+        TokenKind::PrSimular,
+        TokenKind::PrPaso,
+        TokenKind::Unidad(String::new()),
+        TokenKind::Id(String::new()),
+        TokenKind::Real(0.0),
+        TokenKind::Entero(0),
+        TokenKind::Cadena(String::new()),
+        TokenKind::OpRel(String::new()),
+        TokenKind::OpLog(String::new()),
+        TokenKind::OpAsig,
+        TokenKind::OpArit('+'),
+        TokenKind::LlaveA,
+        TokenKind::LlaveC,
+        TokenKind::ParA,
+        TokenKind::ParC,
+        TokenKind::PuntoComa,
+        TokenKind::Punto,
+        TokenKind::ErrorLex,
+    ]
+}
+
+/// La tabla de tokens: una fila por cada clase, aunque el programa no la use
+/// (entonces `lexemas` queda vacío).
+pub fn tabla_de_tokens(tokens: &[Token]) -> Vec<FilaToken> {
+    let mut filas = Vec::new();
+    // `enumerate` entrega cada clase junto con su número (desde 0).
+    for (n, kind) in clases_por_prioridad().into_iter().enumerate() {
+        let mut lexemas: Vec<String> = Vec::new();
+        for t in tokens {
+            // `trim_end` quita el `\r` que una cadena sin cerrar arrastra en
+            // los archivos de Windows y que descuadra la tabla en la terminal.
+            let lexema = t.lexema.trim_end();
+            if t.kind.nombre() == kind.nombre() && !lexemas.iter().any(|l| l == lexema) {
+                lexemas.push(String::from(lexema));
+            }
+        }
+        filas.push(FilaToken {
+            prioridad: n + 1,
+            kind,
+            lexemas,
+        });
+    }
+    filas
 }

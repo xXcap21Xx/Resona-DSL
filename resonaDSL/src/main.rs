@@ -3,7 +3,7 @@
 //! Uso:
 //!   resona <archivo.res>            revisa el archivo
 //!   resona <archivo.res> --tokens   muestra la tabla de tokens y la de símbolos
-//!                                   (los lexemas inválidos salen como ERROR_LEX)
+//!                                   (los lexemas inválidos salen en ERROR_LEX)
 //!   resona <archivo.res> --ast      muestra el árbol sintáctico
 //!
 //! Solo este archivo imprime en pantalla; las fases devuelven resultados.
@@ -13,6 +13,7 @@ use std::{env, fs, process};
 use resona::error::CompileError;
 use resona::lexer::Lexer;
 use resona::parser::Parser;
+use resona::token::{SIGNIFICADO_PRIORIDAD, tabla_de_tokens};
 
 /// Imprime todos los errores con su línea de código y termina con código 1.
 /// El tipo de retorno `!` significa que esta función nunca regresa.
@@ -27,6 +28,11 @@ fn fail(errors: &[CompileError], src: &str, path: &str) -> ! {
 fn uso(programa: &str) -> ! {
     eprintln!("uso: {programa} <archivo> [--tokens | --ast]");
     process::exit(2);
+}
+
+/// Imprime un renglón de la tabla de tokens.
+fn imprimir_fila(prioridad: &str, token: &str, patron: &str, accion: &str, lexema: &str) {
+    println!("{prioridad:<7} {token:<16} {patron:<51} {accion:<38} {lexema}");
 }
 
 fn main() {
@@ -64,20 +70,22 @@ fn main() {
         }
 
         println!("TABLA DE TOKENS");
-        println!(
-            "{:<9} {:<14} {:<16} {:<14} ACCIÓN",
-            "LIN:COL", "LEXEMA", "TOKEN", "ATRIBUTO"
-        );
-        for t in &tokens {
-            let lugar = format!("{}:{}", t.pos.line, t.pos.col);
-            println!(
-                "{:<9} {:<14} {:<16} {:<14} {}",
-                lugar,
-                t.lexema,
-                t.kind.nombre(),
-                t.kind.atributo(),
-                t.kind.accion()
+        println!("{SIGNIFICADO_PRIORIDAD}");
+        imprimir_fila("PRIOR.", "TOKEN", "PATRÓN (ER)", "ACCIÓN", "LEXEMAS EN TU CÓDIGO");
+        for fila in tabla_de_tokens(&tokens) {
+            // El primer lexema va en el renglón de la clase (o `—` si no hay
+            // ninguno); los demás, abajo, con las otras columnas vacías.
+            let primero = fila.lexemas.first().map_or("—", String::as_str);
+            imprimir_fila(
+                &fila.prioridad.to_string(),
+                fila.kind.nombre(),
+                fila.kind.patron(),
+                &fila.kind.accion(),
+                primero,
             );
+            for lexema in fila.lexemas.iter().skip(1) {
+                imprimir_fila("", "", "", "", lexema);
+            }
         }
 
         println!();

@@ -6,6 +6,7 @@ use resona::diccionario::{CodigoError, DICCIONARIO};
 use resona::lexer::Lexer;
 use resona::parser::Parser;
 use resona::token::TokenKind::{self, *};
+use resona::token::{keyword, tabla_de_tokens};
 
 // ---------- ayudantes ----------
 
@@ -465,38 +466,96 @@ fn error_lex_no_aparece_en_programas_validos() {
     assert!(tokens.iter().all(|t| t.kind != ErrorLex));
 }
 
-/// La columna ACCIÓN repite la tabla de tokens de la especificación (sección 3).
+/// La columna ACCIÓN de la tabla de tokens usa el nombre de cada token.
 #[test]
-fn accion_de_cada_token_sale_de_la_especificacion() {
-    let casos = [
-        (PrMasa, "Emitir PR_MASA"),
-        (Unidad("kg".into()), "Emitir UNIDAD con el símbolo como atributo"),
-        (
-            Id("p1".into()),
-            "Consultar la tabla de reservadas; si no está, emitir ID",
-        ),
-        (Entero(10), "Convertir a entero y emitir ENTERO"),
-        (Real(0.05), "Convertir a real y emitir REAL"),
-        (
-            Cadena("limite".into()),
-            "Quitar las comillas, resolver los escapes y emitir CADENA",
-        ),
-        (OpArit('*'), "Emitir OP_ARIT con el símbolo como atributo"),
-        (OpRel(">".into()), "Emitir OP_REL con el operador como atributo"),
-        (OpLog("&&".into()), "Emitir OP_LOG con el operador como atributo"),
-        (OpAsig, "Emitir OP_ASIG"),
-        (PuntoComa, "Emitir PUNTOCOMA"),
+fn accion_de_cada_token_lo_devuelve_con_su_lexema() {
+    assert_eq!(PrMasa.accion(), "return Token(PR_MASA, lexema)");
+    assert_eq!(id("p1").accion(), "return Token(ID, lexema)");
+    assert_eq!(ErrorLex.accion(), "return Token(ERROR_LEX, lexema)");
+}
+
+// ---------- tabla de tokens ----------
+
+/// Filas de la tabla de tokens que tienen lexemas: (prioridad, token, lexemas).
+fn tabla_tokens(src: &str) -> Vec<(usize, &'static str, String)> {
+    let (tokens, _) = Lexer::new(src).analizar();
+    tabla_de_tokens(&tokens)
+        .into_iter()
+        .filter(|f| !f.lexemas.is_empty())
+        .map(|f| (f.prioridad, f.kind.nombre(), f.lexemas.join(" ")))
+        .collect()
+}
+
+/// Cada lexema sale una sola vez, en la fila de su clase.
+#[test]
+fn tabla_tokens_del_edificio() {
+    let esperado = [
+        (1, "PR_SISTEMA", "sistema"),
+        (2, "PR_MASA", "masa"),
+        (3, "PR_RESORTE", "resorte"),
+        (4, "PR_AMORTIGUADOR", "amortiguador"),
+        (5, "PR_ENTRE", "entre"),
+        (6, "PR_Y", "y"),
+        (7, "PR_SUELO", "suelo"),
+        (8, "PR_SI", "si"),
+        (9, "PR_ALERTA", "alerta"),
+        (10, "PR_SIMULAR", "simular"),
+        (11, "PR_PASO", "paso"),
+        (12, "UNIDAD", "kg N m s"),
+        (13, "ID", "Edificio p1 p2 k1 k2 c1 desp"),
+        (14, "REAL", "2.5e5 1.8e5 0.05 0.01"),
+        (15, "ENTERO", "500 400 900 10"),
+        (16, "CADENA", "\"limite\""),
+        (17, "OP_REL", ">"),
+        (19, "OP_ASIG", "="),
+        (20, "OP_ARIT", "/ *"),
+        (21, "LLAVE_A", "{"),
+        (22, "LLAVE_C", "}"),
+        (23, "PAR_A", "("),
+        (24, "PAR_C", ")"),
+        (25, "PUNTOCOMA", ";"),
+        (26, "PUNTO", "."),
     ];
-    // Todo lexema válido además se inserta en la tabla de símbolos.
-    for (token, base) in casos {
-        let esperado = format!("{base} e insertar el lexema en la tabla de símbolos");
-        assert_eq!(token.accion(), esperado, "acción de {}", token.nombre());
-    }
-    // Los errores no son lexemas válidos: no van a la tabla.
+    let tabla = tabla_tokens(include_str!("../ejemplos/ok_edificio.res"));
+    let tabla: Vec<(usize, &str, &str)> = tabla.iter().map(|f| (f.0, f.1, f.2.as_str())).collect();
+    assert_eq!(tabla, esperado);
+}
+
+/// El `\r` que arrastra una cadena sin cerrar en Windows no sale en la tabla.
+#[test]
+fn tabla_tokens_sin_retorno_de_carro() {
+    assert_eq!(tabla_tokens("\"x\r\n"), [(27, "ERROR_LEX", String::from("\"x"))]);
+}
+
+/// Las clases que el programa no usa también tienen fila, sin lexemas, y los
+/// lexemas inválidos salen en la última.
+#[test]
+fn tabla_tokens_completa_y_con_errores() {
+    let filas = tabla_de_tokens(&[]);
+    assert_eq!(filas.len(), 27);
+    assert!(filas.iter().all(|f| f.lexemas.is_empty()));
     assert_eq!(
-        ErrorLex.accion(),
-        "Reportar error con línea y columna y seguir con el siguiente carácter"
+        tabla_tokens("5 @ # @"),
+        [
+            (15, "ENTERO", String::from("5")),
+            (27, "ERROR_LEX", String::from("@ #"))
+        ]
     );
+}
+
+/// El patrón de cada reservada es ella misma, y todas las unidades del
+/// patrón de UNIDAD lo son de verdad.
+#[test]
+fn tabla_tokens_patrones_coinciden_con_el_lexer() {
+    for fila in tabla_de_tokens(&[]) {
+        let nombre = fila.kind.nombre();
+        if nombre.starts_with("PR_") || nombre == "UNIDAD" {
+            for palabra in fila.kind.patron().split('|') {
+                let kind = keyword(palabra).expect("debe ser reservada o unidad");
+                assert_eq!(kind.nombre(), nombre);
+            }
+        }
+    }
 }
 
 // ---------- tabla de símbolos ----------
