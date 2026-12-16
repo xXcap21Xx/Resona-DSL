@@ -41,8 +41,9 @@ struct Analisis {
     tokens: Vec<Token>,
     /// Errores de la fase léxica o, si no hubo, de la sintáctica.
     errores: Vec<CompileError>,
+    /// Tabla de símbolos que se muestra: una fila por cada lexema.
     simbolos: Vec<Simbolo>,
-    /// Tabla de símbolos que se muestra: una fila por cada nombre declarado.
+    /// Tabla resumida, escondida: una fila por cada nombre declarado.
     declaraciones: Vec<Declaracion>,
     /// Árbol sintáctico. `None` si alguna de las dos fases tuvo errores.
     arbol: Option<Arbol>,
@@ -69,7 +70,7 @@ fn analizar(codigo: &str) -> Analisis {
     }
 
     // Con errores léxicos el parser no corrió y no se sabe qué nombre es qué:
-    // la tabla de símbolos queda vacía.
+    // la tabla de declaraciones queda vacía.
     let declaraciones = if errores.iter().any(|e| e.phase == "léxico") {
         Vec::new()
     } else {
@@ -89,11 +90,13 @@ fn analizar(codigo: &str) -> Analisis {
 #[derive(PartialEq)]
 enum Pestana {
     Tokens,
+    /// Tabla de símbolos: una fila por cada lexema.
     Simbolos,
     Arbol,
     Errores,
-    /// Tabla con una fila por cada lexema. Se abre con el botón escondido.
-    Lexemas,
+    /// Tabla con una fila por cada nombre declarado. Se abre con el botón
+    /// escondido.
+    Declaraciones,
 }
 
 /// Todo lo que la ventana recuerda entre un cuadro y el siguiente.
@@ -122,7 +125,7 @@ impl ResonaApp {
             codigo: String::from(PROGRAMA_INICIAL),
             analisis: None,
             desactualizado: false,
-            // Al abrir se ve la tabla de tokens, sin lexemas hasta compilar.
+            // La tabla de tokens aparece aquí al compilar.
             pestana: Pestana::Tokens,
             ruta: None,
             aviso: String::new(),
@@ -299,7 +302,7 @@ const COLOR_COMENTARIO: Color32 = Color32::from_rgb(125, 135, 125);
 const COLOR_ERROR: Color32 = Color32::from_rgb(255, 100, 100);
 const COLOR_CORRECTO: Color32 = Color32::from_rgb(120, 200, 120);
 
-// Colores de las columnas de la tabla de símbolos.
+// Colores de las columnas de la tabla de declaraciones.
 const COLOR_TIPO: Color32 = Color32::from_rgb(86, 156, 214);
 const COLOR_IDENTIFICADOR: Color32 = Color32::from_rgb(156, 220, 254);
 const COLOR_VALOR: Color32 = Color32::from_rgb(181, 206, 168);
@@ -532,15 +535,15 @@ fn dibujar_tabla_de_tokens(ui: &mut egui::Ui, tokens: &[Token]) {
 
 /// Botón escondido a la derecha de las pestañas: ocupa su lugar, pero solo se
 /// dibuja al pasar el ratón por encima o mientras su tabla está abierta.
-/// Abre la tabla con todos los lexemas; otro clic regresa a «Símbolos».
+/// Abre la tabla de declaraciones; otro clic regresa a «Símbolos».
 fn boton_escondido(ui: &mut egui::Ui, pestana: &mut Pestana) {
-    let abierta = *pestana == Pestana::Lexemas;
+    let abierta = *pestana == Pestana::Declaraciones;
     let (zona, respuesta) = ui.allocate_exact_size(egui::vec2(120.0, 20.0), egui::Sense::click());
     if respuesta.clicked() {
         *pestana = if abierta {
             Pestana::Simbolos
         } else {
-            Pestana::Lexemas
+            Pestana::Declaraciones
         };
     }
     if abierta || respuesta.hovered() || respuesta.has_focus() {
@@ -551,7 +554,7 @@ fn boton_escondido(ui: &mut egui::Ui, pestana: &mut Pestana) {
         ui.painter().text(
             zona.center(),
             egui::Align2::CENTER_CENTER,
-            "Por lexema",
+            "Declaraciones",
             egui::TextStyle::Button.resolve(ui.style()),
             if abierta {
                 visuales.stroke.color
@@ -562,7 +565,7 @@ fn boton_escondido(ui: &mut egui::Ui, pestana: &mut Pestana) {
     }
 }
 
-/// Dibuja la tabla de símbolos: una fila por cada nombre declarado.
+/// Dibuja la tabla de declaraciones: una fila por cada nombre declarado.
 fn tabla_de_declaraciones(ui: &mut egui::Ui, declaraciones: &[Declaracion]) {
     if declaraciones.is_empty() {
         ui.weak(
@@ -753,7 +756,7 @@ impl ResonaApp {
             match &self.analisis {
                 Some(analisis) => {
                     let n_tokens = analisis.tokens.len().saturating_sub(1); // sin EOF
-                    let n_simbolos = analisis.declaraciones.len();
+                    let n_simbolos = analisis.simbolos.len();
                     ui.selectable_value(&mut self.pestana, Pestana::Tokens, format!("Tokens ({n_tokens})"));
                     ui.selectable_value(
                         &mut self.pestana,
@@ -789,12 +792,6 @@ impl ResonaApp {
             // `let ... else`: si todavía no se compila, se muestra un aviso y se sale.
             let Some(analisis) = &self.analisis else {
                 ui.weak("Presiona «Compilar» (F5) para ver los tokens, los símbolos y el árbol.");
-                // Las clases de tokens no dependen del programa: la tabla se puede
-                // mostrar desde antes, sin lexemas.
-                if self.pestana == Pestana::Tokens {
-                    ui.add_space(4.0);
-                    dibujar_tabla_de_tokens(ui, &[]);
-                }
                 return;
             };
             match self.pestana {
@@ -813,9 +810,9 @@ impl ResonaApp {
                 },
                 // Ya se atendió arriba, antes de pedir la compilación.
                 Pestana::Errores => {}
-                Pestana::Simbolos => tabla_de_declaraciones(ui, &analisis.declaraciones),
-                Pestana::Lexemas => {
-                    egui::Grid::new("tabla_lexemas")
+                Pestana::Declaraciones => tabla_de_declaraciones(ui, &analisis.declaraciones),
+                Pestana::Simbolos => {
+                    egui::Grid::new("tabla_simbolos")
                         .striped(true)
                         .spacing([18.0, 4.0])
                         .show(ui, |ui| {
@@ -960,7 +957,7 @@ mod pruebas {
 
         paso(&mut pestana, vec![clic(true)]);
         paso(&mut pestana, vec![clic(false)]);
-        assert!(pestana == Pestana::Lexemas);
+        assert!(pestana == Pestana::Declaraciones);
         // Con la tabla abierta se ve aunque el ratón esté en otra parte.
         assert!(paso(&mut pestana, vec![egui::Event::PointerMoved(fuera)]));
 
@@ -971,16 +968,40 @@ mod pruebas {
         assert!(!paso(&mut pestana, vec![egui::Event::PointerMoved(fuera)]));
     }
 
-    /// Al abrir el programa se ve la tabla de tokens, aunque no se haya compilado.
+    /// Al abrir el programa no hay tabla de tokens: aparece al compilar.
     #[test]
-    fn al_abrir_se_muestra_la_tabla_de_tokens() {
+    fn la_tabla_de_tokens_aparece_al_compilar() {
         let ctx = egui::Context::default();
         let mut app = ResonaApp::new();
         cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
-        let textos = cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
+        let antes = cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
         assert!(app.analisis.is_none());
-        assert!(textos.iter().any(|(t, _)| t == "PR_SISTEMA"));
-        assert!(textos.iter().any(|(t, _)| t == "ERROR_LEX"));
+        assert!(antes.iter().any(|(t, _)| t.starts_with("Presiona «Compilar»")));
+        assert!(!antes.iter().any(|(t, _)| t == "PR_SISTEMA"));
+
+        app.analisis = Some(analizar(PROGRAMA_INICIAL));
+        cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
+        let despues = cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
+        assert!(despues.iter().any(|(t, _)| t == "PR_SISTEMA"));
+    }
+
+    /// «Símbolos» muestra la tabla por lexema; la de declaraciones y su botón
+    /// no se ven.
+    #[test]
+    fn la_pestana_simbolos_muestra_la_tabla_por_lexema() {
+        let ctx = egui::Context::default();
+        let mut app = ResonaApp::new();
+        app.analisis = Some(analizar(PROGRAMA_INICIAL));
+        app.pestana = Pestana::Simbolos;
+        cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
+        let textos = cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
+        let se_ve = |texto: &str| textos.iter().any(|(t, _)| t == texto);
+        assert!(se_ve("COLUMNA"));
+        assert!(se_ve("Reservada_Declaracion"));
+        assert!(!se_ve("CONECTA"));
+        assert!(!se_ve("Declaraciones"));
+        let n = app.analisis.as_ref().map_or(0, |a| a.simbolos.len());
+        assert!(se_ve(&format!("Símbolos ({n})")));
     }
 
     /// Las cinco columnas de la tabla de tokens caben en el ancho normal del

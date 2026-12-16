@@ -6,8 +6,8 @@
 //! (`;`, `{`...). Solo quedan fuera los comentarios y los espacios, que no
 //! son lexemas, y los errores léxicos.
 //!
-//! De ella sale la tabla que se muestra al usuario, con una fila por cada
-//! nombre declarado (ver `Declaracion` y `declaraciones`).
+//! De ella sale también la tabla resumida, con una fila por cada nombre
+//! declarado (ver `Declaracion` y `declaraciones`).
 //!
 //! Al mostrarla completa se omiten `;`, `{` y `}` (ver `visibles`), pero se guardan
 //! porque marcan dónde termina cada sentencia.
@@ -62,7 +62,7 @@ pub struct Clasificacion {
     pub valor: Option<String>,
 }
 
-/// Una fila de la tabla de símbolos que se muestra: un nombre que el programa
+/// Una fila de la tabla resumida: un nombre que el programa
 /// **declara** (el sistema, una masa, un resorte o un amortiguador), con lo
 /// que se sabe de él y dónde se usa.
 #[derive(Debug, Clone, PartialEq)]
@@ -146,7 +146,7 @@ impl TablaSimbolos {
         &self.simbolos
     }
 
-    /// La tabla de símbolos que se muestra: una fila por cada nombre
+    /// La tabla resumida: una fila por cada nombre
     /// **declarado**, en orden de aparición. Se arma con las categorías que
     /// puso la fase sintáctica, así que hay que llamarla después de
     /// `clasificar`.
