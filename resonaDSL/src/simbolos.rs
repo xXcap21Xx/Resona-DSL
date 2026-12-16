@@ -6,7 +6,10 @@
 //! (`;`, `{`...). Solo quedan fuera los comentarios y los espacios, que no
 //! son lexemas, y los errores léxicos.
 //!
-//! Al mostrarla se omiten `;`, `{` y `}` (ver `visibles`), pero se guardan
+//! De ella sale la tabla que se muestra al usuario, con una fila por cada
+//! nombre declarado (ver `Declaracion` y `declaraciones`).
+//!
+//! Al mostrarla completa se omiten `;`, `{` y `}` (ver `visibles`), pero se guardan
 //! porque marcan dónde termina cada sentencia.
 //!
 //! Se llena en dos pasos:
@@ -59,25 +62,38 @@ pub struct Clasificacion {
     pub valor: Option<String>,
 }
 
-/// Una fila de la tabla de símbolos resumida: un nombre que el programa
-/// declara (`masa p1 = 500 kg;`) o una palabra reservada que no declara
-/// nombres pero sí tiene contenido (`si`, `alerta`, `simular`, `paso`).
-/// `entre`, `y` y `suelo` no llevan fila: solo conectan.
+/// Una fila de la tabla de símbolos que se muestra: un nombre que el programa
+/// **declara** (el sistema, una masa, un resorte o un amortiguador), con lo
+/// que se sabe de él y dónde se usa.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Declaracion {
-    /// La palabra reservada: `masa`, `resorte`, `si`, `paso`, ...
-    pub tipo: &'static str,
-    /// El nombre declarado. `None` si la palabra no declara uno.
-    pub identificador: Option<String>,
-    /// Los operadores de la sentencia, sin repetir: `=` en una declaración,
-    /// `>` en `si (p1.desp > 0.05 m)`. `None` si no usa ninguno.
-    pub operador: Option<String>,
-    /// `500`, o el texto completo si no es una sola cantidad (`2 * 500 kg`,
-    /// la condición de un `si`). `None` si no tiene valor o quedó con errores.
+    /// `sistema`, `masa`, `resorte` o `amortiguador`.
+    pub categoria: &'static str,
+    /// El nombre declarado.
+    pub identificador: String,
+    /// `500`, o el texto completo si no es una sola cantidad (`2 * 500 kg`).
+    /// `None` en el sistema y en las declaraciones con errores.
     pub valor: Option<String>,
     /// `kg`, `N/m`. `None` si no hay unidad o si el valor es una expresión.
     pub unidad: Option<String>,
+    /// Los dos nodos que une, como se escribieron: `suelo ↔ p1`. `None` si no
+    /// es un resorte o amortiguador, o si la conexión está incompleta.
+    pub conecta: Option<String>,
+    /// Línea donde se declara.
     pub linea: u32,
+    /// Líneas donde se usa el nombre, en orden y sin repetir.
+    pub usos: Vec<u32>,
+}
+
+impl Declaracion {
+    /// Las líneas de uso como texto: `5, 6, 8`, o `—` si no se usa.
+    pub fn texto_usos(&self) -> String {
+        if self.usos.is_empty() {
+            return String::from("—");
+        }
+        let lineas: Vec<String> = self.usos.iter().map(u32::to_string).collect();
+        lineas.join(", ")
+    }
 }
 
 /// `Default` permite crear la tabla vacía con `TablaSimbolos::default()`.
@@ -130,39 +146,31 @@ impl TablaSimbolos {
         &self.simbolos
     }
 
-    /// La tabla de símbolos resumida: una fila por cada nombre **declarado** y
-    /// por cada `si`, `alerta`, `simular` y `paso`, en orden de aparición.
-    /// Se arma con las categorías que puso la fase sintáctica, así que hay que
-    /// llamarla después de `clasificar`.
+    /// La tabla de símbolos que se muestra: una fila por cada nombre
+    /// **declarado**, en orden de aparición. Se arma con las categorías que
+    /// puso la fase sintáctica, así que hay que llamarla después de
+    /// `clasificar`.
+    ///
+    /// No revisa el significado: un nombre declarado dos veces tiene dos filas
+    /// (con los mismos usos) y uno que se usa sin declarar no tiene ninguna.
+    /// Reportar esos casos le toca a la fase semántica.
     pub fn declaraciones(&self) -> Vec<Declaracion> {
         let mut filas = Vec::new();
         for (i, s) in self.simbolos.iter().enumerate() {
-            // Cada caso dice el tipo y qué lexemas forman el valor.
-            let (tipo, valor) = match (s.token.as_str(), s.categoria.as_str()) {
-                // El "valor" del sistema sería todo su contenido: no se pone.
-                (_, "Nombre_Sistema") => ("sistema", None),
-                (_, "Masa_Declarada") => ("masa", self.valor_declarado(i)),
-                (_, "Resorte_Declarado") => ("resorte", self.valor_declarado(i)),
-                (_, "Amortiguador_Declarado") => ("amortiguador", self.valor_declarado(i)),
-                // `simular 10 s paso 0.01 s;`
-                ("PR_SIMULAR", _) => ("simular", self.tramo(i + 1, "PR_PASO")),
-                ("PR_PASO", _) => ("paso", self.tramo(i + 1, "PUNTOCOMA")),
-                // `alerta "limite";`
-                ("PR_ALERTA", _) => ("alerta", self.tramo(i + 1, "PUNTOCOMA")),
-                // `si (condicion) {`
-                ("PR_SI", _) => ("si", self.tramo(i + 1, "LLAVE_A").and_then(sin_parentesis)),
-                _ => continue, // no lleva fila en esta tabla
+            let categoria = match s.categoria.as_str() {
+                "Nombre_Sistema" => "sistema",
+                "Masa_Declarada" => "masa",
+                "Resorte_Declarado" => "resorte",
+                "Amortiguador_Declarado" => "amortiguador",
+                _ => continue, // no declara un nombre
             };
-            // Las demás filas son la palabra reservada misma, no un nombre.
-            let es_nombre = s.token == "ID";
-            let mut operadores = Vec::new();
-            if let Some(lexemas) = valor {
-                if es_nombre {
-                    operadores.push("="); // toda declaración asigna su valor
-                }
-                agregar_operadores(&mut operadores, lexemas);
-            }
-            let (valor, unidad) = match valor {
+            // El "valor" del sistema sería todo su contenido: no se pone.
+            let lexemas = if categoria == "sistema" {
+                None
+            } else {
+                self.valor_declarado(i)
+            };
+            let (valor, unidad) = match lexemas {
                 Some(lexemas) => match cantidad(lexemas) {
                     Some((numero, unidad)) => (Some(numero), unidad),
                     None => (Some(texto(lexemas)), None),
@@ -170,15 +178,46 @@ impl TablaSimbolos {
                 None => (None, None),
             };
             filas.push(Declaracion {
-                tipo,
-                identificador: es_nombre.then(|| s.nombre.clone()),
-                operador: (!operadores.is_empty()).then(|| operadores.join(", ")),
+                categoria,
+                identificador: s.nombre.clone(),
                 valor,
                 unidad,
+                conecta: self.conexion(i),
                 linea: s.pos.line,
+                usos: self.usos(&s.nombre),
             });
         }
         filas
+    }
+
+    /// Los nodos que une el resorte o amortiguador de la fila `i`: lo que está
+    /// entre su nombre y el `=` debe ser `entre` nodo `y` nodo.
+    fn conexion(&self, i: usize) -> Option<String> {
+        let es_nodo = |s: &Simbolo| s.token == "PR_SUELO" || s.token == "ID";
+        match self.tramo(i + 1, "OP_ASIG")? {
+            [entre, desde, y, hasta]
+                if entre.token == "PR_ENTRE" && es_nodo(desde) && y.token == "PR_Y" && es_nodo(hasta) =>
+            {
+                Some(format!("{} ↔ {}", desde.nombre, hasta.nombre))
+            }
+            _ => None,
+        }
+    }
+
+    /// Las líneas donde se usa `nombre`: en una conexión (`entre p1 y p2`) o
+    /// en una expresión (`p1.desp > 0.05 m`). Una propiedad que se llame igual
+    /// (`x.p1`) no cuenta, porque su categoría es otra.
+    fn usos(&self, nombre: &str) -> Vec<u32> {
+        let mut lineas: Vec<u32> = self
+            .simbolos
+            .iter()
+            .filter(|s| s.nombre == nombre)
+            .filter(|s| matches!(s.categoria.as_str(), "Masa_Conectada" | "Variable_Usada"))
+            .map(|s| s.pos.line)
+            .collect();
+        // Las filas ya están en orden: las líneas repetidas quedan juntas.
+        lineas.dedup();
+        lineas
     }
 
     /// Los lexemas del valor del nombre declarado en la fila `i`: los que
@@ -227,20 +266,6 @@ fn categoria_fija(token: &str) -> Option<&'static str> {
     }
 }
 
-/// Quita los paréntesis que rodean la condición de un `si`. `None` si falta
-/// alguno o si no hay nada adentro.
-fn sin_parentesis(lexemas: &[Simbolo]) -> Option<&[Simbolo]> {
-    match lexemas {
-        // `adentro @ ..` son todos los que quedan entre el primero y el último.
-        [abre, adentro @ .., cierra]
-            if abre.token == "PAR_A" && cierra.token == "PAR_C" && !adentro.is_empty() =>
-        {
-            Some(adentro)
-        }
-        _ => None,
-    }
-}
-
 /// Une los lexemas como se escribieron en el código: con los mismos espacios
 /// si están en la misma línea, o con uno solo si hay un salto de línea.
 fn texto(lexemas: &[Simbolo]) -> String {
@@ -262,21 +287,6 @@ fn texto(lexemas: &[Simbolo]) -> String {
     texto
 }
 
-/// Agrega a `operadores` los que aparecen en un valor, sin repetirlos. No
-/// cuentan los que son parte de una cantidad: el signo de `-3 kg` ni los de
-/// la unidad `N*s/m^2`.
-fn agregar_operadores<'a>(operadores: &mut Vec<&'a str>, lexemas: &'a [Simbolo]) {
-    if cantidad(lexemas).is_some() {
-        return;
-    }
-    for s in lexemas {
-        let es_operador = s.categoria.starts_with("Operador_") && s.categoria != "Operador_Unidad";
-        if es_operador && !operadores.contains(&s.nombre.as_str()) {
-            operadores.push(&s.nombre);
-        }
-    }
-}
-
 /// Separa el número y la unidad de un valor: `500 kg` → (`500`, `kg`).
 /// Devuelve `None` si no es una sola cantidad (`2 * 500 kg`), porque ahí no
 /// hay una unidad única.
@@ -291,7 +301,7 @@ fn cantidad(lexemas: &[Simbolo]) -> Option<(String, Option<String>)> {
     // Categorías que el parser les pone a los números.
     if !matches!(
         primero.categoria.as_str(),
-        "Valor_Masa" | "Valor_Resorte" | "Valor_Amortiguador" | "Duracion_Simulacion" | "Paso_Simulacion"
+        "Valor_Masa" | "Valor_Resorte" | "Valor_Amortiguador"
     ) {
         return None;
     }

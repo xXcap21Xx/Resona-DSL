@@ -32,7 +32,13 @@ fn uso(programa: &str) -> ! {
 
 /// Imprime un renglón de la tabla de tokens.
 fn imprimir_fila(prioridad: &str, token: &str, patron: &str, accion: &str, lexema: &str) {
-    println!("{prioridad:<7} {token:<16} {patron:<51} {accion:<38} {lexema}");
+    println!("{prioridad:<7} {token:<16} {patron:<51} {accion:<47} {lexema}");
+}
+
+/// Imprime un renglón de la tabla de símbolos.
+fn imprimir_simbolo(columnas: [&str; 8]) {
+    let [n, categoria, nombre, valor, unidad, conecta, linea, usos] = columnas;
+    println!("{n:<4} {categoria:<13} {nombre:<14} {valor:<12} {unidad:<8} {conecta:<16} {linea:<18} {usos}");
 }
 
 fn main() {
@@ -73,39 +79,44 @@ fn main() {
         println!("{SIGNIFICADO_PRIORIDAD}");
         imprimir_fila("PRIOR.", "TOKEN", "PATRÓN (ER)", "ACCIÓN", "LEXEMAS EN TU CÓDIGO");
         for fila in tabla_de_tokens(&tokens) {
-            // El primer lexema va en el renglón de la clase (o `—` si no hay
-            // ninguno); los demás, abajo, con las otras columnas vacías.
-            let primero = fila.lexemas.first().map_or("—", String::as_str);
             imprimir_fila(
                 &fila.prioridad.to_string(),
-                fila.kind.nombre(),
-                fila.kind.patron(),
-                &fila.kind.accion(),
-                primero,
+                fila.nombre(),
+                fila.patron(),
+                &fila.accion(),
+                &fila.texto_lexemas(),
             );
-            for lexema in fila.lexemas.iter().skip(1) {
-                imprimir_fila("", "", "", "", lexema);
-            }
         }
 
         println!();
         println!("TABLA DE SÍMBOLOS");
-        println!(
-            "{:<4} {:<14} {:<24} {:<6} {:<8} VALOR",
-            "#", "NOMBRE", "CATEGORÍA", "LÍNEA", "COLUMNA"
-        );
+        let declaraciones = lexer.simbolos.declaraciones();
+        if declaraciones.is_empty() {
+            println!("(vacía: no se declaró ningún nombre o hay errores léxicos)");
+        } else {
+            imprimir_simbolo([
+                "#",
+                "CATEGORÍA",
+                "IDENTIFICADOR",
+                "VALOR",
+                "UNIDAD",
+                "CONECTA",
+                "DECLARADO (línea)",
+                "USADO EN (líneas)",
+            ]);
+        }
         // `enumerate` entrega cada elemento junto con su número (desde 0).
-        for (n, s) in lexer.simbolos.visibles().iter().enumerate() {
-            let valor = s.valor.as_deref().unwrap_or("-");
-            println!(
-                "{:<4} {:<14} {:<24} {:<6} {:<8} {}",
-                n + 1,
-                s.nombre,
-                s.categoria,
-                s.pos.line,
-                s.pos.col,
-                valor
-            );
+        for (n, d) in declaraciones.iter().enumerate() {
+            imprimir_simbolo([
+                &(n + 1).to_string(),
+                d.categoria,
+                &d.identificador,
+                d.valor.as_deref().unwrap_or("—"),
+                d.unidad.as_deref().unwrap_or("—"),
+                d.conecta.as_deref().unwrap_or("—"),
+                &d.linea.to_string(),
+                &d.texto_usos(),
+            ]);
         }
         // La tabla se muestra aunque haya errores, para ver los ERROR_LEX;
         // después se explican uno por uno.

@@ -471,7 +471,12 @@ fn error_lex_no_aparece_en_programas_validos() {
 fn accion_de_cada_token_lo_devuelve_con_su_lexema() {
     assert_eq!(PrMasa.accion(), "return Token(PR_MASA, lexema)");
     assert_eq!(id("p1").accion(), "return Token(ID, lexema)");
-    assert_eq!(ErrorLex.accion(), "return Token(ERROR_LEX, lexema)");
+    // EOF no tiene lexema, y ERROR_LEX además reporta el error.
+    assert_eq!(Eof.accion(), "return Token(EOF, \"\")");
+    assert_eq!(
+        ErrorLex.accion(),
+        "reportar error; return Token(ERROR_LEX, lexema)"
+    );
 }
 
 // ---------- tabla de tokens ----------
@@ -482,7 +487,7 @@ fn tabla_tokens(src: &str) -> Vec<(usize, &'static str, String)> {
     tabla_de_tokens(&tokens)
         .into_iter()
         .filter(|f| !f.lexemas.is_empty())
-        .map(|f| (f.prioridad, f.kind.nombre(), f.lexemas.join(" ")))
+        .map(|f| (f.prioridad, f.nombre(), f.texto_lexemas()))
         .collect()
 }
 
@@ -491,30 +496,31 @@ fn tabla_tokens(src: &str) -> Vec<(usize, &'static str, String)> {
 fn tabla_tokens_del_edificio() {
     let esperado = [
         (1, "PR_SISTEMA", "sistema"),
-        (2, "PR_MASA", "masa"),
-        (3, "PR_RESORTE", "resorte"),
-        (4, "PR_AMORTIGUADOR", "amortiguador"),
-        (5, "PR_ENTRE", "entre"),
-        (6, "PR_Y", "y"),
-        (7, "PR_SUELO", "suelo"),
-        (8, "PR_SI", "si"),
-        (9, "PR_ALERTA", "alerta"),
-        (10, "PR_SIMULAR", "simular"),
-        (11, "PR_PASO", "paso"),
-        (12, "UNIDAD", "kg N m s"),
-        (13, "ID", "Edificio p1 p2 k1 k2 c1 desp"),
-        (14, "REAL", "2.5e5 1.8e5 0.05 0.01"),
-        (15, "ENTERO", "500 400 900 10"),
-        (16, "CADENA", "\"limite\""),
-        (17, "OP_REL", ">"),
-        (19, "OP_ASIG", "="),
-        (20, "OP_ARIT", "/ *"),
-        (21, "LLAVE_A", "{"),
-        (22, "LLAVE_C", "}"),
-        (23, "PAR_A", "("),
-        (24, "PAR_C", ")"),
-        (25, "PUNTOCOMA", ";"),
-        (26, "PUNTO", "."),
+        (1, "PR_MASA", "masa"),
+        (1, "PR_RESORTE", "resorte"),
+        (1, "PR_AMORTIGUADOR", "amortiguador"),
+        (1, "PR_ENTRE", "entre"),
+        (1, "PR_Y", "y"),
+        (1, "PR_SUELO", "suelo"),
+        (1, "PR_SI", "si"),
+        (1, "PR_ALERTA", "alerta"),
+        (1, "PR_SIMULAR", "simular"),
+        (1, "PR_PASO", "paso"),
+        (2, "UNIDAD", "kg, N, m, s"),
+        (3, "ID", "Edificio, p1, p2, k1, k2, c1, desp"),
+        (4, "REAL", "2.5e5, 1.8e5, 0.05, 0.01"),
+        (4, "ENTERO", "500, 400, 900, 10"),
+        (4, "CADENA", "\"limite\""),
+        (5, "OP_REL", ">"),
+        (5, "OP_ASIG", "="),
+        (5, "OP_ARIT", "/, *"),
+        (5, "LLAVE_A", "{"),
+        (5, "LLAVE_C", "}"),
+        (5, "PAR_A", "("),
+        (5, "PAR_C", ")"),
+        (5, "PUNTOCOMA", ";"),
+        (5, "PUNTO", "."),
+        (7, "EOF", "fin del archivo"),
     ];
     let tabla = tabla_tokens(include_str!("../ejemplos/ok_edificio.res"));
     let tabla: Vec<(usize, &str, &str)> = tabla.iter().map(|f| (f.0, f.1, f.2.as_str())).collect();
@@ -524,7 +530,13 @@ fn tabla_tokens_del_edificio() {
 /// El `\r` que arrastra una cadena sin cerrar en Windows no sale en la tabla.
 #[test]
 fn tabla_tokens_sin_retorno_de_carro() {
-    assert_eq!(tabla_tokens("\"x\r\n"), [(27, "ERROR_LEX", String::from("\"x"))]);
+    assert_eq!(
+        tabla_tokens("\"x\r\n"),
+        [
+            (7, "EOF", String::from("fin del archivo")),
+            (8, "ERROR_LEX", String::from("\"x"))
+        ]
+    );
 }
 
 /// Las clases que el programa no usa también tienen fila, sin lexemas, y los
@@ -532,15 +544,63 @@ fn tabla_tokens_sin_retorno_de_carro() {
 #[test]
 fn tabla_tokens_completa_y_con_errores() {
     let filas = tabla_de_tokens(&[]);
-    assert_eq!(filas.len(), 27);
+    assert_eq!(filas.len(), 29);
     assert!(filas.iter().all(|f| f.lexemas.is_empty()));
     assert_eq!(
         tabla_tokens("5 @ # @"),
         [
-            (15, "ENTERO", String::from("5")),
-            (27, "ERROR_LEX", String::from("@ #"))
+            (4, "ENTERO", String::from("5")),
+            (7, "EOF", String::from("fin del archivo")),
+            (8, "ERROR_LEX", String::from("@, #"))
         ]
     );
+}
+
+/// Las clases que nunca coinciden entre sí comparten prioridad.
+#[test]
+fn tabla_tokens_niveles_de_prioridad() {
+    let filas = tabla_de_tokens(&[]);
+    let nivel = |n: usize| -> Vec<&str> {
+        filas
+            .iter()
+            .filter(|f| f.prioridad == n)
+            .map(|f| f.nombre())
+            .collect()
+    };
+    assert_eq!(nivel(1).len(), 11);
+    assert!(nivel(1).iter().all(|n| n.starts_with("PR_")));
+    assert_eq!(nivel(2), ["UNIDAD"]);
+    assert_eq!(nivel(3), ["ID"]);
+    assert_eq!(nivel(4), ["REAL", "ENTERO", "CADENA"]);
+    assert_eq!(
+        nivel(5),
+        [
+            "OP_REL",
+            "OP_LOG",
+            "OP_ASIG",
+            "OP_ARIT",
+            "LLAVE_A",
+            "LLAVE_C",
+            "PAR_A",
+            "PAR_C",
+            "PUNTOCOMA",
+            "PUNTO"
+        ]
+    );
+    assert_eq!(nivel(6), ["ESPACIO"]);
+    assert_eq!(nivel(7), ["EOF"]);
+    assert_eq!(nivel(8), ["ERROR_LEX"]);
+}
+
+/// ESPACIO es informativa: se descarta y nunca tiene lexemas.
+#[test]
+fn tabla_tokens_espacio_no_genera_token() {
+    let (tokens, _) = Lexer::new("sistema \t\n S").analizar();
+    let filas = tabla_de_tokens(&tokens);
+    let espacio = filas.iter().find(|f| f.nombre() == "ESPACIO").unwrap();
+    assert!(espacio.kind.is_none() && espacio.lexemas.is_empty());
+    assert_eq!(espacio.accion(), "descartar (ignorar)");
+    assert_eq!(espacio.texto_lexemas(), "— (no genera token)");
 }
 
 /// El patrón de cada reservada es ella misma, y todas las unidades del
@@ -548,9 +608,9 @@ fn tabla_tokens_completa_y_con_errores() {
 #[test]
 fn tabla_tokens_patrones_coinciden_con_el_lexer() {
     for fila in tabla_de_tokens(&[]) {
-        let nombre = fila.kind.nombre();
+        let nombre = fila.nombre();
         if nombre.starts_with("PR_") || nombre == "UNIDAD" {
-            for palabra in fila.kind.patron().split('|') {
+            for palabra in fila.patron().split('|') {
                 let kind = keyword(palabra).expect("debe ser reservada o unidad");
                 assert_eq!(kind.nombre(), nombre);
             }
@@ -844,67 +904,46 @@ fn simbolos_visibles_sin_llaves_ni_punto_y_coma() {
     );
 }
 
-/// Filas de la tabla resumida, una por renglón, como las muestra la interfaz:
-/// `tipo | identificador | operador | valor | unidad | línea`, con `—` en
-/// lo que no tiene.
+/// Filas de la tabla de símbolos que se muestra, una por renglón:
+/// `categoría | identificador | valor | unidad | conecta | línea | usos`,
+/// con `—` en lo que no tiene.
 fn declaraciones(src: &str) -> Vec<String> {
     let mut lexer = Lexer::new(src);
     let (tokens, _) = lexer.analizar();
     let _ = Parser::new(tokens).analizar(&mut lexer.simbolos);
-    let o_raya = |x: Option<String>| x.unwrap_or(String::from("—"));
+    let o_raya = |x: &Option<String>| x.clone().unwrap_or(String::from("—"));
     lexer
         .simbolos
         .declaraciones()
-        .into_iter()
+        .iter()
         .map(|d| {
             format!(
-                "{} | {} | {} | {} | {} | {}",
-                d.tipo,
-                o_raya(d.identificador),
-                o_raya(d.operador),
-                o_raya(d.valor),
-                o_raya(d.unidad),
-                d.linea
+                "{} | {} | {} | {} | {} | {} | {}",
+                d.categoria,
+                d.identificador,
+                o_raya(&d.valor),
+                o_raya(&d.unidad),
+                o_raya(&d.conecta),
+                d.linea,
+                d.texto_usos()
             )
         })
         .collect()
 }
 
-/// Una fila por cada nombre declarado y por cada `si`, `alerta`, `simular` y
-/// `paso`. No tienen fila `entre`, `y`, `suelo` ni los usos de `p1`.
+/// Una fila por cada nombre declarado. No tienen fila `si`, `alerta`,
+/// `simular` ni `desp`, que no declaran nombres.
 #[test]
 fn declaraciones_del_edificio() {
     assert_eq!(
         declaraciones(include_str!("../ejemplos/ok_edificio.res")),
         [
-            "sistema | Edificio | — | — | — | 2",
-            "masa | p1 | = | 500 | kg | 3",
-            "masa | p2 | = | 400 | kg | 4",
-            "resorte | k1 | = | 2.5e5 | N/m | 5",
-            "resorte | k2 | = | 1.8e5 | N/m | 6",
-            "amortiguador | c1 | = | 900 | N*s/m | 7",
-            "si | — | > | p1.desp > 0.05 m | — | 8",
-            "alerta | — | — | \"limite\" | — | 8",
-            "simular | — | — | 10 | s | 9",
-            "paso | — | — | 0.01 | s | 9",
-        ]
-    );
-}
-
-/// Sentencias incompletas: la palabra conserva su fila, sin valor, y no toma
-/// por error lexemas de la sentencia siguiente.
-#[test]
-fn declaraciones_de_reservadas_incompletas() {
-    assert_eq!(
-        declaraciones("sistema S {\nsimular 10 s;\nsimular 1 s paso ;\nsi () { alerta ; }\nsi (1 > 0 { }\n}")
-            [1..],
-        [
-            "simular | — | — | — | — | 2",
-            "simular | — | — | 1 | s | 3",
-            "paso | — | — | — | — | 3",
-            "si | — | — | — | — | 4",
-            "alerta | — | — | — | — | 4",
-            "si | — | — | — | — | 5",
+            "sistema | Edificio | — | — | — | 2 | —",
+            "masa | p1 | 500 | kg | — | 3 | 5, 6, 7, 8",
+            "masa | p2 | 400 | kg | — | 4 | 6",
+            "resorte | k1 | 2.5e5 | N/m | suelo ↔ p1 | 5 | —",
+            "resorte | k2 | 1.8e5 | N/m | p1 ↔ p2 | 6 | —",
+            "amortiguador | c1 | 900 | N*s/m | suelo ↔ p1 | 7 | —",
         ]
     );
 }
@@ -916,35 +955,58 @@ fn declaraciones_separan_numero_y_unidad() {
     assert_eq!(
         declaraciones(src)[1..],
         [
-            "masa | a | = | 5 | — | 2",
-            "masa | b | = | -3 | m/s^2 | 3",
+            "masa | a | 5 | — | — | 2 | 5",
+            "masa | b | -3 | m/s^2 | — | 3 | —",
             // Una expresión no tiene una unidad única: va completa en el valor.
-            "masa | c | =, * | 500 kg * 2 | — | 4",
-            "masa | d | = | a | — | 5",
-            "masa | e | =, ^ | 2 ^ 3 | — | 6",
+            "masa | c | 500 kg * 2 | — | — | 4 | —",
+            "masa | d | a | — | — | 5 | —",
+            "masa | e | 2 ^ 3 | — | — | 6 | —",
         ]
     );
 }
 
-/// Los operadores salen en orden y sin repetir; los de las unidades no cuentan.
+/// Un uso cuenta aunque esté antes de la declaración; dos en la misma línea
+/// salen una vez, y la propiedad `.a` no es un uso de la masa `a`.
 #[test]
-fn declaraciones_operadores_de_la_condicion() {
-    let src = "sistema S {\nsi (p.a > 9.81 m/s^2 && p.v > 1 m/s || !(p.d <= 2 m)) { }\n}";
+fn declaraciones_lineas_de_uso() {
+    let src = "sistema S {\nresorte k entre a y b = 1 N/m;\nmasa a = 1 kg;\nmasa b = 1 kg;\nsi (a.d > 1 m && a.v > 2) { }\nsi (b.a > 1) { }\n}";
     assert_eq!(
-        declaraciones(src)[1],
-        "si | — | >, &&, ||, !, <= | p.a > 9.81 m/s^2 && p.v > 1 m/s || !(p.d <= 2 m) | — | 2"
+        declaraciones(src)[1..],
+        [
+            "resorte | k | 1 | N/m | a ↔ b | 2 | —",
+            "masa | a | 1 | kg | — | 3 | 2, 5",
+            "masa | b | 1 | kg | — | 4 | 2, 6",
+        ]
     );
 }
 
-/// Una declaración con error conserva su fila, solo con el nombre.
+/// Los errores de significado son de la fase semántica: el nombre repetido
+/// tiene dos filas y el que no se declaró (`z`) no tiene ninguna.
+#[test]
+fn declaraciones_repetidas_y_sin_declarar() {
+    assert_eq!(
+        declaraciones("sistema S {\nmasa a = 1 kg;\nmasa a = 2 kg;\nresorte k entre a y z = 1 N/m;\n}")[1..],
+        [
+            "masa | a | 1 | kg | — | 2 | 4",
+            "masa | a | 2 | kg | — | 3 | 4",
+            "resorte | k | 1 | N/m | a ↔ z | 4 | —",
+        ]
+    );
+}
+
+/// Una declaración con error conserva su fila con lo que sí se pudo leer.
 #[test]
 fn declaraciones_con_error_quedan_sin_valor() {
     assert_eq!(
-        declaraciones("sistema S {\nmasa a = ;\nmasa b = 2 kg;\n}"),
+        declaraciones(
+            "sistema S {\nmasa a = ;\nmasa b = 2 kg;\nresorte k entre a y = 1 N/m;\nresorte r entre a y b = ;\n}"
+        ),
         [
-            "sistema | S | — | — | — | 1",
-            "masa | a | — | — | — | 2",
-            "masa | b | = | 2 | kg | 3",
+            "sistema | S | — | — | — | 1 | —",
+            "masa | a | — | — | — | 2 | 4, 5",
+            "masa | b | 2 | kg | — | 3 | 5",
+            "resorte | k | — | — | — | 4 | —",
+            "resorte | r | — | — | a ↔ b | 5 | —",
         ]
     );
 }

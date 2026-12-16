@@ -42,7 +42,7 @@ struct Analisis {
     /// Errores de la fase léxica o, si no hubo, de la sintáctica.
     errores: Vec<CompileError>,
     simbolos: Vec<Simbolo>,
-    /// Tabla de símbolos resumida: nombres declarados y palabras reservadas.
+    /// Tabla de símbolos que se muestra: una fila por cada nombre declarado.
     declaraciones: Vec<Declaracion>,
     /// Árbol sintáctico. `None` si alguna de las dos fases tuvo errores.
     arbol: Option<Arbol>,
@@ -69,7 +69,7 @@ fn analizar(codigo: &str) -> Analisis {
     }
 
     // Con errores léxicos el parser no corrió y no se sabe qué nombre es qué:
-    // la tabla resumida queda vacía.
+    // la tabla de símbolos queda vacía.
     let declaraciones = if errores.iter().any(|e| e.phase == "léxico") {
         Vec::new()
     } else {
@@ -92,8 +92,8 @@ enum Pestana {
     Simbolos,
     Arbol,
     Errores,
-    /// Tabla de símbolos resumida. Se abre con el botón escondido.
-    Declaraciones,
+    /// Tabla con una fila por cada lexema. Se abre con el botón escondido.
+    Lexemas,
 }
 
 /// Todo lo que la ventana recuerda entre un cuadro y el siguiente.
@@ -122,8 +122,8 @@ impl ResonaApp {
             codigo: String::from(PROGRAMA_INICIAL),
             analisis: None,
             desactualizado: false,
-            // Antes de compilar, la única pestaña con contenido es el diccionario.
-            pestana: Pestana::Errores,
+            // Al abrir se ve la tabla de tokens, sin lexemas hasta compilar.
+            pestana: Pestana::Tokens,
             ruta: None,
             aviso: String::new(),
             guardado: String::from(PROGRAMA_INICIAL),
@@ -299,11 +299,9 @@ const COLOR_COMENTARIO: Color32 = Color32::from_rgb(125, 135, 125);
 const COLOR_ERROR: Color32 = Color32::from_rgb(255, 100, 100);
 const COLOR_CORRECTO: Color32 = Color32::from_rgb(120, 200, 120);
 
-// Colores de las columnas de la tabla de símbolos resumida.
+// Colores de las columnas de la tabla de símbolos.
 const COLOR_TIPO: Color32 = Color32::from_rgb(86, 156, 214);
 const COLOR_IDENTIFICADOR: Color32 = Color32::from_rgb(156, 220, 254);
-// El mismo color que tienen los operadores en el editor.
-const COLOR_OPERADOR: Color32 = Color32::from_rgb(198, 146, 233);
 const COLOR_VALOR: Color32 = Color32::from_rgb(181, 206, 168);
 
 // ---------- resaltado del editor ----------
@@ -510,28 +508,23 @@ fn dibujar_tabla_de_tokens(ui: &mut egui::Ui, tokens: &[Token]) {
     egui::Grid::new("tabla_tokens")
         .striped(true)
         .min_col_width(20.0)
-        .spacing([12.0, 6.0])
+        .spacing([8.0, 6.0])
         .show(ui, |ui| {
-            for titulo in ["Prior.", "Token", "Patrón (ER)", "Acción"] {
+            for titulo in ["Prior.", "Token", "Patrón (ER)", "Acción", "Lexemas en tu código"] {
                 ui.strong(titulo);
             }
-            celda(ui, 100.0, RichText::new("Lexemas en tu código").strong());
             ui.end_row();
             for fila in tabla_de_tokens(tokens) {
-                ui.monospace(fila.prioridad.to_string());
-                ui.label(
-                    RichText::new(fila.kind.nombre())
-                        .monospace()
-                        .color(color_token(&fila.kind)),
-                );
-                celda(ui, 120.0, RichText::new(fila.kind.patron()).monospace());
-                celda(ui, 160.0, RichText::new(fila.kind.accion()).monospace());
-                if fila.lexemas.is_empty() {
-                    ui.weak("—");
-                } else {
-                    // Un lexema por renglón.
-                    celda(ui, 100.0, RichText::new(fila.lexemas.join("\n")).monospace());
-                }
+                // Letra un poco más chica para que quepan las cinco columnas.
+                let mono = |texto: &str| RichText::new(texto).monospace().size(11.0);
+                let color = fila.kind.as_ref().map_or(COLOR_COMENTARIO, color_token);
+                ui.label(mono(&fila.prioridad.to_string()));
+                ui.label(mono(fila.nombre()).color(color));
+                celda(ui, 120.0, mono(fila.patron()));
+                // La acción y los lexemas no se parten: la columna toma el ancho
+                // de su texto más largo.
+                ui.label(mono(&fila.accion()));
+                ui.label(mono(&fila.texto_lexemas()));
                 ui.end_row();
             }
         });
@@ -539,15 +532,15 @@ fn dibujar_tabla_de_tokens(ui: &mut egui::Ui, tokens: &[Token]) {
 
 /// Botón escondido a la derecha de las pestañas: ocupa su lugar, pero solo se
 /// dibuja al pasar el ratón por encima o mientras su tabla está abierta.
-/// Abre la tabla de símbolos resumida; otro clic regresa a «Símbolos».
+/// Abre la tabla con todos los lexemas; otro clic regresa a «Símbolos».
 fn boton_escondido(ui: &mut egui::Ui, pestana: &mut Pestana) {
-    let abierta = *pestana == Pestana::Declaraciones;
+    let abierta = *pestana == Pestana::Lexemas;
     let (zona, respuesta) = ui.allocate_exact_size(egui::vec2(120.0, 20.0), egui::Sense::click());
     if respuesta.clicked() {
         *pestana = if abierta {
             Pestana::Simbolos
         } else {
-            Pestana::Declaraciones
+            Pestana::Lexemas
         };
     }
     if abierta || respuesta.hovered() || respuesta.has_focus() {
@@ -558,7 +551,7 @@ fn boton_escondido(ui: &mut egui::Ui, pestana: &mut Pestana) {
         ui.painter().text(
             zona.center(),
             egui::Align2::CENTER_CENTER,
-            "Tabla de símbolos",
+            "Por lexema",
             egui::TextStyle::Button.resolve(ui.style()),
             if abierta {
                 visuales.stroke.color
@@ -569,8 +562,7 @@ fn boton_escondido(ui: &mut egui::Ui, pestana: &mut Pestana) {
     }
 }
 
-/// Dibuja la tabla de símbolos resumida: una fila por cada nombre declarado
-/// y por cada `si`, `alerta`, `simular` y `paso`.
+/// Dibuja la tabla de símbolos: una fila por cada nombre declarado.
 fn tabla_de_declaraciones(ui: &mut egui::Ui, declaraciones: &[Declaracion]) {
     if declaraciones.is_empty() {
         ui.weak(
@@ -580,38 +572,30 @@ fn tabla_de_declaraciones(ui: &mut egui::Ui, declaraciones: &[Declaracion]) {
     }
     egui::Grid::new("tabla_declaraciones")
         .striped(true)
-        .min_col_width(20.0) // para que "#" no ocupe de más y quepa LÍNEA
+        .min_col_width(20.0) // para que "#" no ocupe de más
         .spacing([18.0, 8.0])
         .show(ui, |ui| {
             for titulo in [
                 "#",
-                "TIPO",
+                "CATEGORÍA",
                 "IDENTIFICADOR",
-                "OPERADOR",
                 "VALOR",
                 "UNIDAD",
-                "LÍNEA",
+                "CONECTA",
+                "DECLARADO (línea)",
+                "USADO EN (líneas)",
             ] {
                 ui.strong(titulo);
             }
             ui.end_row();
             for (n, d) in declaraciones.iter().enumerate() {
                 ui.monospace(format!("{}", n + 1));
-                ui.label(RichText::new(d.tipo).monospace().color(COLOR_TIPO));
-                match &d.identificador {
-                    Some(nombre) => ui.label(
-                        RichText::new(nombre.as_str())
-                            .monospace()
-                            .color(COLOR_IDENTIFICADOR),
-                    ),
-                    None => ui.weak("—"),
-                };
-                match &d.operador {
-                    Some(operador) => {
-                        ui.label(RichText::new(operador.as_str()).monospace().color(COLOR_OPERADOR))
-                    }
-                    None => ui.weak("—"),
-                };
+                ui.label(RichText::new(d.categoria).monospace().color(COLOR_TIPO));
+                ui.label(
+                    RichText::new(d.identificador.as_str())
+                        .monospace()
+                        .color(COLOR_IDENTIFICADOR),
+                );
                 match &d.valor {
                     Some(valor) => ui.label(RichText::new(valor.as_str()).monospace().color(COLOR_VALOR)),
                     None => ui.weak("—"),
@@ -620,7 +604,12 @@ fn tabla_de_declaraciones(ui: &mut egui::Ui, declaraciones: &[Declaracion]) {
                     Some(unidad) => ui.monospace(unidad.as_str()),
                     None => ui.weak("—"),
                 };
+                match &d.conecta {
+                    Some(nodos) => ui.monospace(nodos.as_str()),
+                    None => ui.weak("—"),
+                };
                 ui.monospace(format!("{}", d.linea));
+                ui.monospace(d.texto_usos());
                 ui.end_row();
             }
         });
@@ -644,7 +633,7 @@ impl eframe::App for ResonaApp {
             .show(ui, |ui| self.panel_errores(ui));
         egui::Panel::right("tablas")
             .resizable(true)
-            .default_size(620.0)
+            .default_size(840.0)
             .show(ui, |ui| self.panel_tablas(ui));
         egui::CentralPanel::default().show(ui, |ui| self.editor(ui));
     }
@@ -764,7 +753,7 @@ impl ResonaApp {
             match &self.analisis {
                 Some(analisis) => {
                     let n_tokens = analisis.tokens.len().saturating_sub(1); // sin EOF
-                    let n_simbolos = analisis.simbolos.len();
+                    let n_simbolos = analisis.declaraciones.len();
                     ui.selectable_value(&mut self.pestana, Pestana::Tokens, format!("Tokens ({n_tokens})"));
                     ui.selectable_value(
                         &mut self.pestana,
@@ -800,6 +789,12 @@ impl ResonaApp {
             // `let ... else`: si todavía no se compila, se muestra un aviso y se sale.
             let Some(analisis) = &self.analisis else {
                 ui.weak("Presiona «Compilar» (F5) para ver los tokens, los símbolos y el árbol.");
+                // Las clases de tokens no dependen del programa: la tabla se puede
+                // mostrar desde antes, sin lexemas.
+                if self.pestana == Pestana::Tokens {
+                    ui.add_space(4.0);
+                    dibujar_tabla_de_tokens(ui, &[]);
+                }
                 return;
             };
             match self.pestana {
@@ -818,9 +813,9 @@ impl ResonaApp {
                 },
                 // Ya se atendió arriba, antes de pedir la compilación.
                 Pestana::Errores => {}
-                Pestana::Declaraciones => tabla_de_declaraciones(ui, &analisis.declaraciones),
-                Pestana::Simbolos => {
-                    egui::Grid::new("tabla_simbolos")
+                Pestana::Simbolos => tabla_de_declaraciones(ui, &analisis.declaraciones),
+                Pestana::Lexemas => {
+                    egui::Grid::new("tabla_lexemas")
                         .striped(true)
                         .spacing([18.0, 4.0])
                         .show(ui, |ui| {
@@ -888,7 +883,7 @@ fn main() -> eframe::Result {
     let opciones = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Resona")
-            .with_inner_size([1200.0, 720.0])
+            .with_inner_size([1340.0, 720.0])
             .with_min_inner_size([760.0, 420.0]),
         ..Default::default()
     };
@@ -924,7 +919,7 @@ mod pruebas {
         let entrada = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(800.0, 3000.0), // alta: lo que no cabe no se pinta
+                egui::vec2(840.0, 3000.0), // alta: lo que no cabe no se pinta
             )),
             events: eventos,
             ..Default::default()
@@ -965,7 +960,7 @@ mod pruebas {
 
         paso(&mut pestana, vec![clic(true)]);
         paso(&mut pestana, vec![clic(false)]);
-        assert!(pestana == Pestana::Declaraciones);
+        assert!(pestana == Pestana::Lexemas);
         // Con la tabla abierta se ve aunque el ratón esté en otra parte.
         assert!(paso(&mut pestana, vec![egui::Event::PointerMoved(fuera)]));
 
@@ -976,8 +971,20 @@ mod pruebas {
         assert!(!paso(&mut pestana, vec![egui::Event::PointerMoved(fuera)]));
     }
 
+    /// Al abrir el programa se ve la tabla de tokens, aunque no se haya compilado.
+    #[test]
+    fn al_abrir_se_muestra_la_tabla_de_tokens() {
+        let ctx = egui::Context::default();
+        let mut app = ResonaApp::new();
+        cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
+        let textos = cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
+        assert!(app.analisis.is_none());
+        assert!(textos.iter().any(|(t, _)| t == "PR_SISTEMA"));
+        assert!(textos.iter().any(|(t, _)| t == "ERROR_LEX"));
+    }
+
     /// Las cinco columnas de la tabla de tokens caben en el ancho normal del
-    /// panel: las acciones largas se parten en renglones.
+    /// panel (840 puntos menos los márgenes) sin partir la acción ni los lexemas.
     #[test]
     fn tabla_de_tokens_cabe_en_el_panel() {
         let ctx = egui::Context::default();
@@ -986,15 +993,20 @@ mod pruebas {
         let textos = cuadro(&ctx, vec![], |ui| dibujar_tabla_de_tokens(ui, &tokens));
         // Se revisa hasta la última fila.
         assert!(textos.iter().any(|(t, _)| t == SIGNIFICADO_PRIORIDAD));
-        assert!(textos.iter().any(|(t, _)| t.contains("Edificio\np1\np2")));
+        assert!(
+            textos
+                .iter()
+                .any(|(t, _)| t == "Edificio, p1, p2, k1, k2, c1, desp")
+        );
         assert!(textos.iter().any(|(t, _)| t == "ERROR_LEX"));
+        assert!(textos.iter().any(|(t, _)| t == "Lexemas en tu código"));
         for (texto, fin) in textos {
-            assert!(fin < 600.0, "'{texto}' termina en {fin}");
+            assert!(fin < 820.0, "'{texto}' termina en {fin}");
         }
     }
 
     /// La tabla del programa inicial cabe en el ancho normal del panel
-    /// (620 puntos menos los márgenes), incluida la columna LÍNEA.
+    /// (840 puntos menos los márgenes), incluida la última columna.
     #[test]
     fn tabla_de_declaraciones_cabe_en_el_panel() {
         let ctx = egui::Context::default();
@@ -1002,10 +1014,12 @@ mod pruebas {
         // El primer cuadro mide las columnas; el segundo ya las alinea.
         cuadro(&ctx, vec![], |ui| tabla_de_declaraciones(ui, &declaraciones));
         let textos = cuadro(&ctx, vec![], |ui| tabla_de_declaraciones(ui, &declaraciones));
-        let (_, fin) = textos
-            .iter()
-            .find(|(t, _)| t == "LÍNEA")
-            .expect("falta la columna LÍNEA");
-        assert!(*fin < 600.0, "LÍNEA termina en {fin}");
+        assert!(textos.iter().any(|(t, _)| t == "suelo ↔ p1"));
+        assert!(textos.iter().any(|(t, _)| t == "USADO EN (líneas)"));
+        // La letra de la interfaz sí tiene la flecha de CONECTA.
+        assert!(ctx.fonts_mut(|f| f.has_glyph(&FontId::monospace(13.0), '↔')));
+        for (texto, fin) in textos {
+            assert!(fin < 820.0, "'{texto}' termina en {fin}");
+        }
     }
 }
