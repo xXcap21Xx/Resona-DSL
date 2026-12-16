@@ -436,8 +436,8 @@ fn diccionario_de_errores(ui: &mut egui::Ui, analisis: Option<&Analisis>) {
             ui.colored_label(
                 COLOR_ERROR,
                 format!(
-                    "Este programa tiene {} error(es); están marcados en rojo.",
-                    a.errores.len()
+                    "Este programa tiene {}; están marcados en rojo.",
+                    CompileError::resumen(&a.errores)
                 ),
             );
         }
@@ -849,10 +849,8 @@ impl ResonaApp {
         if errores.is_empty() {
             ui.colored_label(COLOR_CORRECTO, "Sin errores léxicos ni sintácticos");
         } else {
-            // Todos los errores son de la misma fase: si hubo léxicos, el
-            // análisis sintáctico no se ejecutó.
-            let fase = errores[0].phase;
-            ui.colored_label(COLOR_ERROR, format!("{} error(es) {fase}s", errores.len()));
+            // Las dos fases corren siempre: puede haber errores de ambas.
+            ui.colored_label(COLOR_ERROR, CompileError::resumen(errores));
         }
         ui.separator();
         // Líneas del programa, para mostrar el texto donde ocurrió cada error.

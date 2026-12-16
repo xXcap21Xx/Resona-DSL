@@ -21,7 +21,7 @@ fn fail(errors: &[CompileError], src: &str, path: &str) -> ! {
     for e in errors {
         eprintln!("{}\n", e.render(src, path));
     }
-    eprintln!("{} error(es) encontrados", errors.len());
+    eprintln!("{}", CompileError::resumen(errors));
     process::exit(1);
 }
 

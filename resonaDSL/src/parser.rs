@@ -76,6 +76,9 @@ pub struct Parser {
     /// Líneas con un `ERROR_LEX` que se quitó: no se sabe qué se quiso
     /// escribir, así que sus errores sintácticos no se reportan.
     lineas_dudosas: Vec<u32>,
+    /// `{` que faltan (ver `expect_llave`): la posición del token donde se
+    /// notó la falta y la posición donde debía ir la llave.
+    llaves_faltantes: Vec<(Pos, Pos)>,
 }
 
 impl Parser {
@@ -92,6 +95,7 @@ impl Parser {
             contexto: "Valor",
             posiciones_dudosas: Vec::new(),
             lineas_dudosas: Vec::new(),
+            llaves_faltantes: Vec::new(),
         }
     }
 
@@ -321,6 +325,51 @@ impl Parser {
         ))
     }
 
+    /// Consume la `{` que abre un bloque (`que`: "el sistema", "el bloque
+    /// del 'si'"). Si falta, el error es el 201 de siempre, pero se marca
+    /// justo después del token anterior, como el `;` que falta: la `{` siempre
+    /// va inmediatamente después del nombre del sistema o del `)` del `si`.
+    ///
+    /// Solo se mueve si la `{` de verdad no está. Si está más adelante en la
+    /// cabecera (`si (a > 1) basura {`), lo que hay es un token que sobra y
+    /// el error se queda en él. `linea` es como en `buscar_llave_de_cabecera`.
+    ///
+    /// El error sale con la posición del token, porque la recuperación de
+    /// errores se guía por ella; la posición final se pone al terminar (ver
+    /// `reubicar_llaves_faltantes`).
+    fn expect_llave(&mut self, que: &str, linea: Option<u32>) -> PResult<Pos> {
+        if self.check(&TokenKind::LlaveA) {
+            return Ok(self.advance().pos);
+        }
+        if self.llave_de_cabecera(linea).is_none()
+            && let Some(j) = self.i.checked_sub(1)
+        {
+            let anterior = &self.tokens[j];
+            let donde_iba = Pos {
+                line: anterior.pos.line,
+                col: anterior.pos.col + anterior.lexema.chars().count() as u32,
+            };
+            self.llaves_faltantes.push((self.current().pos, donde_iba));
+        }
+        Err(self.error_esperaba(&format!("'{{' para abrir {que}")))
+    }
+
+    /// Pasa cada error de una `{` que falta (ver `expect_llave`) al lugar
+    /// donde debía ir la llave. Se hace al final del análisis para que la
+    /// recuperación de errores y el filtro de cascadas trabajen con la
+    /// posición del token, igual que con cualquier otro error.
+    fn reubicar_llaves_faltantes(&mut self) {
+        for error in &mut self.errors {
+            let faltante = self
+                .llaves_faltantes
+                .iter()
+                .find(|(token, _)| error.codigo == CodigoError::SeEsperaba && *token == error.pos);
+            if let Some((_, donde_iba)) = faltante {
+                error.pos = *donde_iba;
+            }
+        }
+    }
+
     /// Consume la `}` que cierra un bloque abierto en `abierto`.
     fn cerrar_bloque(&mut self, que: &str, abierto: Pos) -> PResult<()> {
         if self.check(&TokenKind::LlaveC) {
@@ -529,11 +578,21 @@ impl Parser {
                 .errors
                 .last()
                 .is_some_and(|e| e.pos == self.tokens[self.i - 1].pos);
+        // ¿Lo que sigue empieza justo en el token del último error? Pasa
+        // cuando a un `si` le falta su `}` y aparece un elemento del sistema
+        // (ver `cuerpo_si`). Puede ser una sentencia de verdad
+        // (`simular 10 s paso 0.01 s`) o una palabra que sobra dentro del
+        // bloque (`masa alerta "a";`): como arriba, solo se ignoran los
+        // errores de sus dos primeros tokens.
+        let empieza_en_el_error = self.errors.last().is_some_and(|e| e.pos == self.current().pos);
         let a_media_linea = !self.empieza_linea();
         if a_media_linea && termino_en_el_error {
             self.marcar_pedazo(true, true);
         } else {
-            self.marcar_pedazo(a_media_linea && !self.despues_de_fin_de_sentencia(), false);
+            self.marcar_pedazo(
+                (a_media_linea && !self.despues_de_fin_de_sentencia()) || empieza_en_el_error,
+                false,
+            );
         }
     }
 
@@ -638,6 +697,7 @@ impl Parser {
             self.reportar(e.clone());
         }
         self.quitar_consecuencias_lexicas();
+        self.reubicar_llaves_faltantes();
         match resultado {
             Ok(sistema) if self.errors.is_empty() => Ok(sistema),
             // Si todos sus errores venían del léxico, no hay árbol que
@@ -741,8 +801,9 @@ impl Parser {
     /// posición de la `{`.
     fn cabecera_sistema(&mut self) -> PResult<(String, Pos)> {
         let nombre = self.expect_id("el nombre del sistema después de 'sistema'", "Nombre_Sistema")?;
-        let llave = self.expect(TokenKind::LlaveA, "'{' para abrir el sistema")?;
-        Ok((nombre, llave.pos))
+        let linea = self.current().pos.line;
+        let llave = self.expect_llave("el sistema", Some(linea))?;
+        Ok((nombre, llave))
     }
 
     /// Recuperación de una cabecera rota (de `sistema` o de `si`): si en lo
@@ -756,6 +817,13 @@ impl Parser {
     /// la primera `{` sobra y la del bloque es la segunda. Si ninguna tiene
     /// esa forma, se toma la última.
     fn buscar_llave_de_cabecera(&mut self, linea: Option<u32>) -> Option<Pos> {
+        self.i = self.llave_de_cabecera(linea)?;
+        Some(self.advance().pos)
+    }
+
+    /// El índice de la `{` que busca `buscar_llave_de_cabecera`, sin mover
+    /// el cursor; `None` si no la hay.
+    fn llave_de_cabecera(&self, linea: Option<u32>) -> Option<usize> {
         let mut j = self.i;
         let mut ultima = None;
         loop {
@@ -778,8 +846,7 @@ impl Parser {
                 _ => j += 1,
             }
         }
-        self.i = ultima?;
-        Some(self.advance().pos)
+        ultima
     }
 
     /// Para la cabecera del sistema: busca su `{` en la misma línea y, si no
@@ -968,6 +1035,17 @@ impl Parser {
                 Err(e) => self.recuperar(e, inicio, true),
             }
         }
+        // Si el bloque terminó porque apareció un elemento del sistema, se
+        // reporta la `}` que falta y el `si` se da por cerrado ahí. No se
+        // pasa por `recuperar`: ese elemento es una sentencia nueva y
+        // completa, no un pedazo sobrante, y sus errores sí se reportan
+        // (`simular 10 s paso 0.01 s` sin `;` justo después).
+        if solo_del_sistema(self.peek()) {
+            if let Err(e) = self.cerrar_bloque("el bloque 'si'", llave_pos) {
+                self.reportar(e);
+            }
+            return Ok(acciones);
+        }
         self.cerrar_bloque("el bloque 'si'", llave_pos)?;
         Ok(acciones)
     }
@@ -1021,8 +1099,8 @@ impl Parser {
         } else {
             self.expect(TokenKind::ParC, "')' para cerrar la condición")?;
         }
-        let llave = self.expect(TokenKind::LlaveA, "'{' para abrir el bloque del 'si'")?;
-        Ok((condicion, llave.pos))
+        let llave = self.expect_llave("el bloque del 'si'", None)?;
+        Ok((condicion, llave))
     }
 
     /// accion = alerta | si

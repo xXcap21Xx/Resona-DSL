@@ -171,7 +171,10 @@ una vez y el compilador reporta dos o más errores. El parser los evita con esta
    pasa lo mismo: después de una expresión completa viene una palabra a media línea. Puede sobrar la palabra o faltar
    el `;` entre dos sentencias. Un pedazo sobrante falla **de inmediato** (`masa kg`), así que solo se ignoran los
    errores de sus dos primeros tokens; si empieza bien (`resorte k entre p y ...`), era una sentencia de verdad y su
-   error de más adelante sí se reporta.
+   error de más adelante sí se reporta. Lo mismo vale cuando a un `si` le falta su `}` y aparece un elemento del
+   sistema: el `si` se da por cerrado ahí y el elemento es una sentencia nueva. Si sobraba (`masa alerta "a";`
+   dentro del bloque), falla de inmediato y no se reporta; si es de verdad (`simular 10 s paso 0.01 s` sin `;`),
+   su error sí se reporta.
 4. **Cabeceras rotas.** Si la cabecera de `sistema` o de un `si` está mal (`sistema && {`, `si (a > ) {`), el error
    se reporta y el parser busca la `{` del bloque para **analizar el cuerpo de todas formas**: sus errores son
    independientes. Si un bloque queda huérfano (`(a > 1) { ... }`, sin la palabra `si`), también se analiza como cuerpo
@@ -200,7 +203,7 @@ cosas.
 
 | Código | Mensaje | Causa | Ejemplo | Posición que se reporta |
 |---|---|---|---|---|
-| 201 | `se esperaba X, pero se encontró Y` | Falta un token que la regla exige en ese lugar. También un tiempo de `simular` sin su unidad `s` o `ms`, o con otra unidad | `masa p2 400 kg;` (falta `=`), `simular 10 s paso 0.01;` (falta la unidad) | El token encontrado; si a un tiempo le falta la unidad, el número |
+| 201 | `se esperaba X, pero se encontró Y` | Falta un token que la regla exige en ese lugar. También un tiempo de `simular` sin su unidad `s` o `ms`, o con otra unidad | `masa p2 400 kg;` (falta `=`), `simular 10 s paso 0.01;` (falta la unidad) | El token encontrado; si a un tiempo le falta la unidad, el número; si falta la `{` de un bloque, justo después del token anterior (como el `;` del 205) |
 | 202 | `el programa debe empezar con 'sistema', pero se encontró Y` | El archivo no empieza con `sistema` (o está vacío) | `masa p1 = 1 kg;` | El primer token |
 | 203 | `se esperaba un elemento del sistema ('masa', 'resorte', 'amortiguador', 'si' o 'simular'), pero se encontró Y` | Una sentencia del sistema empieza con un token que no inicia ningún elemento | `= 3;` | El token encontrado |
 | 204 | `'alerta' solo puede ir dentro de un bloque 'si'` | `alerta` directo en el sistema | `alerta "x";` | `alerta` |

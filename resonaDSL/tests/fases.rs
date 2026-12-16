@@ -1270,12 +1270,54 @@ fn error_una_equivocacion_da_un_solo_error() {
     }
 }
 
+/// La `{` que falta se marca justo después del token anterior, como el `;`:
+/// después del `)` del `si` o del nombre del sistema, aunque lo siguiente
+/// esté en otra línea.
+#[test]
+fn error_falta_llave_de_apertura_se_marca_despues_del_token_anterior() {
+    // `si` sin `{`, con la acción en la misma línea y en la de abajo
+    assert_eq!(
+        errores_sint("sistema S {\n  si (a > 1) alerta \"x\"; }\n}"),
+        vec![(2, 13)]
+    );
+    assert_eq!(
+        errores_sint("sistema S {\n  si (a > 1)\n    alerta \"x\"; }\n}"),
+        vec![(2, 13)]
+    );
+    // `sistema` sin `{`, con los elementos abajo y con el archivo cortado
+    assert_eq!(errores_sint("sistema S\n  masa p = 1 kg;\n}"), vec![(1, 10)]);
+    assert_eq!(errores_sint("sistema S"), vec![(1, 10)]);
+}
+
+/// Si a un `si` le falta su `}` y sigue un elemento del sistema, ese
+/// elemento es una sentencia nueva: sus errores también se reportan.
+#[test]
+fn error_despues_de_si_sin_cerrar_tambien_se_reporta() {
+    // falta la `}` del `si` y además el `;` de `simular`
+    let src = "sistema S {\n  si (a > 1) {\n    alerta \"x\";\n  simular 10 s paso 0.01 s\n}\n";
+    assert_eq!(errores_sint(src), vec![(4, 3), (4, 27)]);
+    // solo falta la `}`: un único error
+    let src = "sistema S {\n  si (a > 1) {\n    alerta \"x\";\n  simular 10 s paso 0.01 s;\n}\n";
+    assert_eq!(errores_sint(src), vec![(4, 3)]);
+}
+
+/// Si la `{` sí está pero algo sobra antes, el error queda en lo que sobra.
+#[test]
+fn error_token_sobrante_antes_de_la_llave_se_marca_en_el() {
+    assert_eq!(
+        errores_sint("sistema S {\n  si (a > 1) basura { alerta \"x\"; }\n}"),
+        vec![(2, 14)]
+    );
+    assert_eq!(errores_sint("sistema S basura {\n}"), vec![(1, 11)]);
+}
+
 /// Sin cascada: al faltar la `{`, el parser se recupera en `alerta`; esa
 /// `alerta` no debe reportarse otra vez como "fuera de un 'si'".
 #[test]
 fn error_no_se_repite_en_el_mismo_token() {
     let src = "sistema S {\n  si (p1.desp > 0.05 m) alerta \"limite\";\n  masa p = 1 kg\n}";
-    assert_eq!(errores_sint(src), vec![(2, 25), (3, 16)]);
+    // La `{` que falta se marca justo después del `)` (2:24), no en `alerta`.
+    assert_eq!(errores_sint(src), vec![(2, 24), (3, 16)]);
     // Lo mismo cuando la sentencia rota termina justo antes de `alerta`.
     assert_eq!(
         errores_sint("sistema S { masa p = alerta \"x\"; }"),
@@ -1563,5 +1605,31 @@ fn si_sin_parentesis_mensajes() {
             "se esperaba '(' después de 'si', pero se encontró 'p1'",
             "se esperaba ')' para cerrar la condición, pero se encontró '{'",
         ]
+    );
+}
+
+/// El resumen cuenta los errores por fase: las dos fases corren siempre,
+/// así que un programa puede tener errores léxicos y sintácticos a la vez.
+#[test]
+fn resumen_de_errores_por_fase() {
+    use resona::error::CompileError;
+    let resumen = |src: &str| {
+        let mut lexer = resona::lexer::Lexer::new(src);
+        let (tokens, mut errores) = lexer.analizar();
+        if let Err(sint) = resona::parser::Parser::con_errores_lexicos(tokens, &errores).parse() {
+            errores.extend(sint);
+        }
+        CompileError::resumen(&errores)
+    };
+    assert_eq!(resumen("sistema S { masa p = 1 kg; @ }"), "1 error léxico");
+    assert_eq!(
+        resumen("sistema S { masa = 1 kg; resorte = 2; }"),
+        "2 errores sintácticos"
+    );
+    assert_eq!(
+        resumen(
+            "sistema S {\n  amoriguador c entre suelo y p = 1 N;\n  si (a > 1) { aerta \"x\";\n  simular 1 s paso 1 s\n}\n"
+        ),
+        "4 errores: 2 léxicos y 2 sintácticos"
     );
 }
