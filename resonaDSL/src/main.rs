@@ -2,8 +2,8 @@
 //!
 //! Uso:
 //!   resona <archivo.res>            revisa el archivo
-//!   resona <archivo.res> --tokens   muestra la tabla de tokens y la de símbolos
-//!                                   (los lexemas inválidos salen en ERROR_LEX)
+//!   resona <archivo.res> --tokens   muestra la tabla de tokens (fija, la misma
+//!                                   para cualquier programa) y la de símbolos
 //!   resona <archivo.res> --ast      muestra el árbol sintáctico
 //!
 //! Solo este archivo imprime en pantalla; las fases devuelven resultados.
@@ -31,8 +31,8 @@ fn uso(programa: &str) -> ! {
 }
 
 /// Imprime un renglón de la tabla de tokens.
-fn imprimir_fila(prioridad: &str, token: &str, patron: &str, accion: &str, lexema: &str) {
-    println!("{prioridad:<7} {token:<16} {patron:<51} {accion:<47} {lexema}");
+fn imprimir_fila(prioridad: &str, token: &str, patron: &str, accion: &str) {
+    println!("{prioridad:<7} {token:<16} {patron:<51} {accion}");
 }
 
 /// Imprime un renglón de la tabla de símbolos.
@@ -63,28 +63,31 @@ fn main() {
     let mut lexer = Lexer::new(src);
     // `analizar` entrega los tokens (con un ERROR_LEX por cada lexema
     // inválido) y aparte la lista de errores con sus mensajes.
-    let (tokens, errores) = lexer.analizar();
+    let (tokens, mut errores) = lexer.analizar();
+    let n_tokens = tokens.len() - 1; // sin contar EOF
+
+    // Fase 2: análisis sintáctico. Se corre aunque haya errores léxicos
+    // (ver `Parser::con_errores_lexicos`) para reportar todos los errores de
+    // una vez. Además completa la tabla de símbolos con la categoría de cada
+    // símbolo (`Masa_Declarada`, `Valor_Masa`, ...) y su valor.
+    let resultado = Parser::con_errores_lexicos(tokens, &errores).analizar(&mut lexer.simbolos);
+    if let Err(sintacticos) = &resultado {
+        errores.extend(sintacticos.iter().cloned());
+    }
+    // Todos los errores juntos, en el orden en que aparecen en el archivo.
+    errores.sort_by_key(|e| (e.pos.line, e.pos.col));
 
     if mode == Some("--tokens") {
-        // La categoría de cada símbolo (`Masa_Declarada`, `Valor_Masa`, ...)
-        // y su valor los conoce la fase sintáctica, así que también se corre,
-        // solo para completar la tabla. Sus errores aquí no se reportan; lo
-        // que no alcance a analizar se queda con la categoría léxica (`ID`, ...).
-        if errores.is_empty() {
-            // `let _ =`: el resultado (árbol o errores) no se usa aquí.
-            let _ = Parser::new(tokens.clone()).analizar(&mut lexer.simbolos);
-        }
-
+        // La tabla de tokens es fija: describe el lenguaje, no este programa.
         println!("TABLA DE TOKENS");
         println!("{SIGNIFICADO_PRIORIDAD}");
-        imprimir_fila("PRIOR.", "TOKEN", "PATRÓN (ER)", "ACCIÓN", "LEXEMAS EN TU CÓDIGO");
-        for fila in tabla_de_tokens(&tokens) {
+        imprimir_fila("PRIOR.", "TOKEN", "PATRÓN (ER)", "ACCIÓN");
+        for fila in tabla_de_tokens() {
             imprimir_fila(
                 &fila.prioridad.to_string(),
                 fila.nombre(),
                 fila.patron(),
                 &fila.accion(),
-                &fila.texto_lexemas(),
             );
         }
 
@@ -92,7 +95,7 @@ fn main() {
         println!("TABLA DE SÍMBOLOS");
         let declaraciones = lexer.simbolos.declaraciones();
         if declaraciones.is_empty() {
-            println!("(vacía: no se declaró ningún nombre o hay errores léxicos)");
+            println!("(vacía: no se declaró ningún nombre)");
         } else {
             imprimir_simbolo([
                 "#",
@@ -118,8 +121,8 @@ fn main() {
                 &d.texto_usos(),
             ]);
         }
-        // La tabla se muestra aunque haya errores, para ver los ERROR_LEX;
-        // después se explican uno por uno.
+        // Las tablas se muestran aunque haya errores; después se explican
+        // uno por uno.
         if !errores.is_empty() {
             println!();
             fail(&errores, src, path);
@@ -127,16 +130,11 @@ fn main() {
         return;
     }
 
-    // Si hubo errores léxicos, la fase sintáctica no se ejecuta.
-    if !errores.is_empty() {
-        fail(&errores, src, path);
-    }
-    let n_tokens = tokens.len() - 1; // sin contar EOF
-
-    // Fase 2: análisis sintáctico
-    let sistema = Parser::new(tokens)
-        .parse()
-        .unwrap_or_else(|e| fail(&e, src, path));
+    // Sin errores en ninguna de las dos fases, el parser entregó el árbol.
+    let sistema = match resultado {
+        Ok(sistema) if errores.is_empty() => sistema,
+        _ => fail(&errores, src, path),
+    };
 
     if mode == Some("--ast") {
         println!("ÁRBOL SINTÁCTICO");

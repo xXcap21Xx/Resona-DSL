@@ -28,7 +28,10 @@ si           = "si" "(" condicion ")" "{" { accion } "}" ;
 accion       = alerta | si ;
 alerta       = "alerta" CADENA ";" ;
 
-simular      = "simular" expr "paso" expr ";" ;
+(* La duración y el paso son un número con su unidad de tiempo obligatoria:
+   "simular 10 s paso 0.01;" es error porque al paso le falta la unidad. *)
+simular      = "simular" tiempo "paso" tiempo ";" ;
+tiempo       = ( ENTERO | REAL ) ( "s" | "ms" ) ;    (* "s" y "ms" son lexemas de UNIDAD *)
 
 (* Expresiones: una regla por nivel, de menor a mayor precedencia.
    Una regla de abajo "se liga más fuerte" que una de arriba. *)

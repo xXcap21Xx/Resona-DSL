@@ -17,10 +17,15 @@
 //! Recuperación de errores en **modo pánico**: al encontrar un error se
 //! guarda, se descartan tokens hasta un punto seguro (`sincronizar`) y se
 //! sigue analizando, para reportar todos los errores de una vez.
+//!
+//! El parser también corre si hubo errores léxicos (ver
+//! `Parser::con_errores_lexicos`), para que un `;` que falta se reporte junto
+//! con una reservada mal escrita y no hasta la siguiente compilación.
 
 use crate::ast::{Accion, Elemento, Expr, FactorUnidad, Nodo, OpBinario, OpUnario, Si, Sistema};
 use crate::diccionario::CodigoError;
 use crate::error::CompileError;
+use crate::lexer::reservada_probable;
 use crate::simbolos::{Clasificacion, TablaSimbolos};
 use crate::token::{Pos, Token, TokenKind};
 
@@ -64,6 +69,13 @@ pub struct Parser {
     /// Categoría de los números que aparezcan: depende de la sentencia donde
     /// están (`Valor_Masa` dentro de `masa p1 = ...`).
     contexto: &'static str,
+    /// Posiciones donde un error sintáctico sería consecuencia de un error
+    /// léxico (ver `con_errores_lexicos`): los `ERROR_LEX` que se cambiaron
+    /// por otro token y el token que sigue a uno que se quitó.
+    posiciones_dudosas: Vec<Pos>,
+    /// Líneas con un `ERROR_LEX` que se quitó: no se sabe qué se quiso
+    /// escribir, así que sus errores sintácticos no se reportan.
+    lineas_dudosas: Vec<u32>,
 }
 
 impl Parser {
@@ -78,7 +90,87 @@ impl Parser {
             ultimo_fallo_si: false,
             clasificaciones: Vec::new(),
             contexto: "Valor",
+            posiciones_dudosas: Vec::new(),
+            lineas_dudosas: Vec::new(),
         }
+    }
+
+    /// Como `new`, pero para tokens que pueden traer `ERROR_LEX`. Así la fase
+    /// sintáctica revisa el programa aunque tenga errores léxicos y se
+    /// reportan **todos** los errores de una vez.
+    ///
+    /// Cada `ERROR_LEX` se cambia por el token que casi seguro se quiso
+    /// escribir, según el error léxico que provocó:
+    /// - reservada mal escrita (`resort`) → la reservada (`resorte`);
+    /// - `&` o `|` sueltos → `&&` o `||`;
+    /// - número fuera de rango → un número;
+    /// - cadena con un escape inválido → una cadena.
+    ///
+    /// Los demás (un carácter que no es del lenguaje, una cadena sin cerrar o
+    /// el pedazo de un error en cascada) se quitan, y su línea queda como
+    /// **dudosa**: no se sabe qué se quiso escribir ahí, así que un error
+    /// sintáctico en esa línea sería consecuencia del léxico y no se reporta.
+    /// Tampoco uno en el token que sigue al quitado, aunque esté en la línea
+    /// de abajo: una cadena sin cerrar se come la `}` de su bloque
+    /// (`alerta "hola; }`) y el error saldría en la sentencia siguiente.
+    pub fn con_errores_lexicos(tokens: Vec<Token>, errores_lexicos: &[CompileError]) -> Self {
+        let mut posiciones_dudosas = Vec::new();
+        let mut lineas_dudosas = Vec::new();
+        let mut limpios = Vec::new();
+        // ¿El token anterior era un ERROR_LEX que se quitó?
+        let mut despues_de_quitado = false;
+        for mut t in tokens {
+            if t.kind != TokenKind::ErrorLex {
+                if despues_de_quitado {
+                    posiciones_dudosas.push(t.pos);
+                    despues_de_quitado = false;
+                }
+                limpios.push(t);
+                continue;
+            }
+            // El error léxico que cae dentro de este lexema (el de un escape
+            // inválido apunta a la `\`, no al inicio de la cadena).
+            let fin = t.pos.col + t.lexema.chars().count() as u32;
+            let codigo = errores_lexicos
+                .iter()
+                .find(|e| e.pos.line == t.pos.line && (t.pos.col..fin).contains(&e.pos.col))
+                .map(|e| e.codigo);
+            let reparado = match codigo {
+                Some(CodigoError::ReservadaMalEscrita) => reservada_probable(&t.lexema),
+                Some(CodigoError::AmpersandSuelto) => Some(TokenKind::OpLog(String::from("&&"))),
+                Some(CodigoError::BarraSuelta) => Some(TokenKind::OpLog(String::from("||"))),
+                Some(CodigoError::EnteroDemasiadoGrande) => Some(TokenKind::Entero(0)),
+                Some(CodigoError::RealFueraDeRango) => Some(TokenKind::Real(0.0)),
+                Some(CodigoError::EscapeInvalido) => Some(TokenKind::Cadena(String::new())),
+                _ => None,
+            };
+            match reparado {
+                Some(kind) => {
+                    t.kind = kind;
+                    posiciones_dudosas.push(t.pos);
+                    limpios.push(t);
+                }
+                None => {
+                    lineas_dudosas.push(t.pos.line);
+                    despues_de_quitado = true;
+                }
+            }
+        }
+        let mut parser = Parser::new(limpios);
+        parser.posiciones_dudosas = posiciones_dudosas;
+        parser.lineas_dudosas = lineas_dudosas;
+        parser
+    }
+
+    /// Quita los errores sintácticos que son consecuencia de un error léxico
+    /// (ver `con_errores_lexicos`): los que caen en una línea dudosa o en una
+    /// posición dudosa. Ejemplo: en `masa mas = 1 kg;`, `mas` se repara como
+    /// `masa` y faltaría el nombre de la masa justo ahí.
+    fn quitar_consecuencias_lexicas(&mut self) {
+        let posiciones = &self.posiciones_dudosas;
+        let lineas = &self.lineas_dudosas;
+        self.errors
+            .retain(|e| !lineas.contains(&e.pos.line) && !posiciones.contains(&e.pos));
     }
 
     // ---------- utilidades del cursor ----------
@@ -234,6 +326,12 @@ impl Parser {
         if self.check(&TokenKind::LlaveC) {
             self.advance();
             return Ok(());
+        }
+        // Si el bloque se abrió en una línea con un error léxico que se quitó,
+        // lo más probable es que ese error se haya comido la `}`
+        // (`{ alerta "hola; }`): que falte es consecuencia del léxico.
+        if self.lineas_dudosas.contains(&abierto.line) {
+            self.posiciones_dudosas.push(self.current().pos);
         }
         Err(self.error(
             CodigoError::FaltaLlave,
@@ -536,13 +634,15 @@ impl Parser {
     pub fn analizar(mut self, tabla: &mut TablaSimbolos) -> Result<Sistema, Vec<CompileError>> {
         let resultado = self.programa();
         tabla.clasificar(&self.clasificaciones);
+        if let Err(e) = &resultado {
+            self.reportar(e.clone());
+        }
+        self.quitar_consecuencias_lexicas();
         match resultado {
             Ok(sistema) if self.errors.is_empty() => Ok(sistema),
-            Ok(_) => Err(self.errors),
-            Err(e) => {
-                self.reportar(e);
-                Err(self.errors)
-            }
+            // Si todos sus errores venían del léxico, no hay árbol que
+            // entregar ni errores propios: la lista queda vacía.
+            _ => Err(self.errors),
         }
     }
 
@@ -896,11 +996,31 @@ impl Parser {
 
     /// La parte `"(" condicion ")" "{"` de la regla `si`. Devuelve la
     /// condición y la posición de la `{`.
+    ///
+    /// Si falta el `(` pero sí hay condición (`si a > 1 {`), el error se
+    /// reporta y la condición se lee de todas formas, para revisar también el
+    /// `)`: si faltan los dos, salen los dos errores.
     fn cabecera_si(&mut self) -> PResult<(Expr, Pos)> {
-        self.expect(TokenKind::ParA, "'(' después de 'si'")?;
+        let tiene_apertura = self.check(&TokenKind::ParA);
+        if tiene_apertura {
+            self.advance();
+        } else {
+            let error = self.error_esperaba("'(' después de 'si'");
+            // Sin condición (`si {`) no hay nada más que revisar.
+            if self.check(&TokenKind::LlaveA) {
+                return Err(error);
+            }
+            self.reportar(error);
+        }
         self.contexto = "Constante_Condicion";
         let condicion = self.condicion()?;
-        self.expect(TokenKind::ParC, "')' para cerrar la condición")?;
+        if !tiene_apertura && !self.check(&TokenKind::ParC) {
+            // También falta el `)`: se reporta y se sigue con la `{`.
+            let error = self.error_esperaba("')' para cerrar la condición");
+            self.reportar(error);
+        } else {
+            self.expect(TokenKind::ParC, "')' para cerrar la condición")?;
+        }
         let llave = self.expect(TokenKind::LlaveA, "'{' para abrir el bloque del 'si'")?;
         Ok((condicion, llave.pos))
     }
@@ -931,16 +1051,68 @@ impl Parser {
         Ok(Accion::Alerta { mensaje, pos })
     }
 
-    /// simular = "simular" expr "paso" expr ";"
+    /// simular = "simular" tiempo "paso" tiempo ";"
     fn simular(&mut self) -> PResult<Elemento> {
         let pos = self.advance().pos; // "simular"
         self.contexto = "Duracion_Simulacion";
-        let duracion = self.expr()?;
+        let duracion = self.tiempo("la duración")?;
         self.expect(TokenKind::PrPaso, "'paso'")?;
         self.contexto = "Paso_Simulacion";
-        let paso = self.expr()?;
+        let paso = self.tiempo("el paso")?;
         self.expect_punto_coma()?;
         Ok(Elemento::Simular { duracion, paso, pos })
+    }
+
+    /// tiempo = ( ENTERO | REAL ) ( "s" | "ms" )
+    ///
+    /// Un número con su unidad de tiempo **obligatoria**: `10 s`, `1 ms`.
+    /// `que` dice qué tiempo es (`"el paso"`), para el mensaje de error.
+    fn tiempo(&mut self, que: &str) -> PResult<Expr> {
+        let tok = self.current().clone();
+        let valor = match tok.kind {
+            TokenKind::Entero(n) => n as f64,
+            TokenKind::Real(x) => x,
+            _ => {
+                return Err(self.esperaba(
+                    CodigoError::FaltaExpresion,
+                    &format!("{que} de la simulación (un número con 's' o 'ms', por ejemplo '0.01 s')"),
+                ));
+            }
+        };
+        self.advance();
+        self.clasificar(tok.pos, self.contexto);
+        // La unidad que falta o que no es de tiempo se reporta, pero la
+        // sentencia se sigue analizando: así también sale, por ejemplo, el
+        // `;` que falte después (`simular 10 s paso 0.01` en la última línea).
+        let unidad = match self.peek() {
+            // `matches!` con `if`: es UNIDAD y además su símbolo es `s` o `ms`.
+            TokenKind::Unidad(u) if u == "s" || u == "ms" => vec![self.factor_u(false)],
+            // Otra unidad (`10 kg`, `10 N*s`): se consume completa.
+            TokenKind::Unidad(_) => {
+                let error = self.error_esperaba("una unidad de tiempo ('s' o 'ms')");
+                self.reportar(error);
+                self.unidad()
+            }
+            // Sin unidad: el error apunta al número al que le falta.
+            _ => {
+                let error = CompileError::new(
+                    CodigoError::SeEsperaba,
+                    format!(
+                        "se esperaba la unidad de tiempo ('s' o 'ms') después de '{}', pero se encontró {}",
+                        tok.lexema,
+                        describir(self.current())
+                    ),
+                    tok.pos,
+                );
+                self.reportar(error);
+                Vec::new()
+            }
+        };
+        Ok(Expr::Numero {
+            valor,
+            unidad,
+            pos: tok.pos,
+        })
     }
 
     // ---------- expresiones: una función por nivel de precedencia ----------

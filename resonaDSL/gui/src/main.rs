@@ -24,7 +24,7 @@ use resona::error::CompileError;
 use resona::lexer::Lexer;
 use resona::parser::Parser;
 use resona::simbolos::{Declaracion, Simbolo};
-use resona::token::{Pos, SIGNIFICADO_PRIORIDAD, Token, TokenKind, tabla_de_tokens};
+use resona::token::{Clase, Pos, SIGNIFICADO_PRIORIDAD, TokenKind, tabla_de_tokens};
 
 /// Programa que aparece en el editor al abrir la ventana. `include_str!` copia
 /// el archivo dentro del ejecutable. Otros programas se cargan con «Abrir».
@@ -38,8 +38,7 @@ const PROGRAMA_NUEVO: &str = "// Programa nuevo de Resona\nsistema Nuevo {\n\n}\
 
 /// Resultado de compilar el texto del editor (fases léxica y sintáctica).
 struct Analisis {
-    tokens: Vec<Token>,
-    /// Errores de la fase léxica o, si no hubo, de la sintáctica.
+    /// Errores de las fases léxica y sintáctica, en orden de posición.
     errores: Vec<CompileError>,
     /// Tabla de símbolos que se muestra: una fila por cada lexema.
     simbolos: Vec<Simbolo>,
@@ -57,28 +56,22 @@ fn analizar(codigo: &str) -> Analisis {
     let mut lexer = Lexer::new(codigo);
     let (tokens, mut errores) = lexer.analizar();
 
-    // Fase 2: análisis sintáctico, solo si no hubo errores léxicos
-    // (igual que en la línea de comandos).
+    // Fase 2: análisis sintáctico. Se corre aunque haya errores léxicos,
+    // para reportar todos los errores de una vez (igual que en la línea de
+    // comandos). `analizar` además completa la tabla de símbolos con la
+    // categoría de cada símbolo y el valor de cada declaración.
     let mut arbol = None;
-    if errores.is_empty() {
-        // `analizar` además completa la tabla de símbolos con la categoría
-        // de cada símbolo y el valor de cada declaración.
-        match Parser::new(tokens.clone()).analizar(&mut lexer.simbolos) {
-            Ok(sistema) => arbol = Some(sistema.arbol()),
-            Err(errs) => errores = errs,
-        }
+    match Parser::con_errores_lexicos(tokens, &errores).analizar(&mut lexer.simbolos) {
+        // Con errores léxicos no hay árbol, aunque la sintaxis esté bien.
+        Ok(sistema) if errores.is_empty() => arbol = Some(sistema.arbol()),
+        Ok(_) => {}
+        Err(sintacticos) => errores.extend(sintacticos),
     }
-
-    // Con errores léxicos el parser no corrió y no se sabe qué nombre es qué:
-    // la tabla de declaraciones queda vacía.
-    let declaraciones = if errores.iter().any(|e| e.phase == "léxico") {
-        Vec::new()
-    } else {
-        lexer.simbolos.declaraciones()
-    };
+    // Todos los errores juntos, en el orden en que aparecen en el código.
+    errores.sort_by_key(|e| (e.pos.line, e.pos.col));
+    let declaraciones = lexer.simbolos.declaraciones();
 
     Analisis {
-        tokens,
         errores,
         simbolos: lexer.simbolos.visibles(),
         declaraciones,
@@ -125,7 +118,7 @@ impl ResonaApp {
             codigo: String::from(PROGRAMA_INICIAL),
             analisis: None,
             desactualizado: false,
-            // La tabla de tokens aparece aquí al compilar.
+            // La tabla de tokens es fija: se ve desde el inicio.
             pestana: Pestana::Tokens,
             ruta: None,
             aviso: String::new(),
@@ -504,8 +497,8 @@ fn celda(ui: &mut egui::Ui, ancho: f32, texto: RichText) {
 }
 
 /// Dibuja la tabla de tokens: una fila por cada clase de token, de mayor a
-/// menor prioridad, con los lexemas del programa que pertenecen a ella.
-fn dibujar_tabla_de_tokens(ui: &mut egui::Ui, tokens: &[Token]) {
+/// menor prioridad. Es fija: no depende del programa ni de la compilación.
+fn dibujar_tabla_de_tokens(ui: &mut egui::Ui) {
     celda(ui, 580.0, RichText::new(SIGNIFICADO_PRIORIDAD).weak());
     ui.add_space(4.0);
     egui::Grid::new("tabla_tokens")
@@ -513,21 +506,24 @@ fn dibujar_tabla_de_tokens(ui: &mut egui::Ui, tokens: &[Token]) {
         .min_col_width(20.0)
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
-            for titulo in ["Prior.", "Token", "Patrón (ER)", "Acción", "Lexemas en tu código"] {
+            for titulo in ["Prior.", "Token", "Patrón (ER)", "Acción"] {
                 ui.strong(titulo);
             }
             ui.end_row();
-            for fila in tabla_de_tokens(tokens) {
-                // Letra un poco más chica para que quepan las cinco columnas.
+            for fila in tabla_de_tokens() {
+                // Letra un poco más chica para que quepan las columnas.
                 let mono = |texto: &str| RichText::new(texto).monospace().size(11.0);
-                let color = fila.kind.as_ref().map_or(COLOR_COMENTARIO, color_token);
+                // Lo que se descarta (espacios y comentarios) va en gris.
+                let color = match &fila.clase {
+                    Clase::Token(kind) => color_token(kind),
+                    Clase::Espacio | Clase::Comentario => COLOR_COMENTARIO,
+                };
                 ui.label(mono(&fila.prioridad.to_string()));
                 ui.label(mono(fila.nombre()).color(color));
                 celda(ui, 120.0, mono(fila.patron()));
-                // La acción y los lexemas no se parten: la columna toma el ancho
-                // de su texto más largo.
+                // La acción no se parte: la columna toma el ancho de su texto
+                // más largo.
                 ui.label(mono(&fila.accion()));
-                ui.label(mono(&fila.texto_lexemas()));
                 ui.end_row();
             }
         });
@@ -568,9 +564,7 @@ fn boton_escondido(ui: &mut egui::Ui, pestana: &mut Pestana) {
 /// Dibuja la tabla de declaraciones: una fila por cada nombre declarado.
 fn tabla_de_declaraciones(ui: &mut egui::Ui, declaraciones: &[Declaracion]) {
     if declaraciones.is_empty() {
-        ui.weak(
-            "No hay declaraciones. Si el programa tiene errores léxicos, corrígelos y vuelve a compilar.",
-        );
+        ui.weak("No hay declaraciones.");
         return;
     }
     egui::Grid::new("tabla_declaraciones")
@@ -755,9 +749,8 @@ impl ResonaApp {
         ui.horizontal(|ui| {
             match &self.analisis {
                 Some(analisis) => {
-                    let n_tokens = analisis.tokens.len().saturating_sub(1); // sin EOF
                     let n_simbolos = analisis.simbolos.len();
-                    ui.selectable_value(&mut self.pestana, Pestana::Tokens, format!("Tokens ({n_tokens})"));
+                    ui.selectable_value(&mut self.pestana, Pestana::Tokens, "Tokens");
                     ui.selectable_value(
                         &mut self.pestana,
                         Pestana::Simbolos,
@@ -784,18 +777,25 @@ impl ResonaApp {
         ui.separator();
 
         egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-            // El diccionario no depende de la compilación: se dibuja siempre.
-            if self.pestana == Pestana::Errores {
-                diccionario_de_errores(ui, self.analisis.as_ref());
-                return;
+            // La tabla de tokens y el diccionario de errores no dependen de la
+            // compilación: se dibujan siempre.
+            match self.pestana {
+                Pestana::Tokens => {
+                    dibujar_tabla_de_tokens(ui);
+                    return;
+                }
+                Pestana::Errores => {
+                    diccionario_de_errores(ui, self.analisis.as_ref());
+                    return;
+                }
+                _ => {}
             }
             // `let ... else`: si todavía no se compila, se muestra un aviso y se sale.
             let Some(analisis) = &self.analisis else {
-                ui.weak("Presiona «Compilar» (F5) para ver los tokens, los símbolos y el árbol.");
+                ui.weak("Presiona «Compilar» (F5) para ver los símbolos y el árbol.");
                 return;
             };
             match self.pestana {
-                Pestana::Tokens => dibujar_tabla_de_tokens(ui, &analisis.tokens),
                 Pestana::Arbol => match &analisis.arbol {
                     // El mismo dibujo que muestra `resona <archivo> --ast`.
                     Some(arbol) => {
@@ -808,8 +808,8 @@ impl ResonaApp {
                         );
                     }
                 },
-                // Ya se atendió arriba, antes de pedir la compilación.
-                Pestana::Errores => {}
+                // Ya se atendieron arriba, antes de pedir la compilación.
+                Pestana::Tokens | Pestana::Errores => {}
                 Pestana::Declaraciones => tabla_de_declaraciones(ui, &analisis.declaraciones),
                 Pestana::Simbolos => {
                     egui::Grid::new("tabla_simbolos")
@@ -968,21 +968,27 @@ mod pruebas {
         assert!(!paso(&mut pestana, vec![egui::Event::PointerMoved(fuera)]));
     }
 
-    /// Al abrir el programa no hay tabla de tokens: aparece al compilar.
+    /// La tabla de tokens es fija: se ve sin compilar y compilar no la cambia.
     #[test]
-    fn la_tabla_de_tokens_aparece_al_compilar() {
+    fn la_tabla_de_tokens_no_depende_de_compilar() {
         let ctx = egui::Context::default();
         let mut app = ResonaApp::new();
         cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
         let antes = cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
         assert!(app.analisis.is_none());
-        assert!(antes.iter().any(|(t, _)| t.starts_with("Presiona «Compilar»")));
-        assert!(!antes.iter().any(|(t, _)| t == "PR_SISTEMA"));
+        assert!(!antes.iter().any(|(t, _)| t.starts_with("Presiona «Compilar»")));
+        assert!(antes.iter().any(|(t, _)| t == "PR_SISTEMA"));
 
         app.analisis = Some(analizar(PROGRAMA_INICIAL));
         cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
         let despues = cuadro(&ctx, vec![], |ui| app.panel_tablas(ui));
-        assert!(despues.iter().any(|(t, _)| t == "PR_SISTEMA"));
+        // Solo cambian las etiquetas de las pestañas («Errores (0)», ...);
+        // las celdas de la tabla son las mismas, en el mismo orden.
+        let celdas = |v: &[(String, f32)]| -> Vec<String> {
+            let inicio = v.iter().position(|(t, _)| t == SIGNIFICADO_PRIORIDAD).unwrap();
+            v[inicio..].iter().map(|(t, _)| t.clone()).collect()
+        };
+        assert_eq!(celdas(&antes), celdas(&despues));
     }
 
     /// «Símbolos» muestra la tabla por lexema, con las llaves; la de
@@ -1007,23 +1013,18 @@ mod pruebas {
         assert!(se_ve(&format!("Símbolos ({n})")));
     }
 
-    /// Las cinco columnas de la tabla de tokens caben en el ancho normal del
-    /// panel (840 puntos menos los márgenes) sin partir la acción ni los lexemas.
+    /// Las columnas de la tabla de tokens caben en el ancho normal del panel
+    /// (840 puntos menos los márgenes) sin partir la acción.
     #[test]
     fn tabla_de_tokens_cabe_en_el_panel() {
         let ctx = egui::Context::default();
-        let tokens = analizar(PROGRAMA_INICIAL).tokens;
-        cuadro(&ctx, vec![], |ui| dibujar_tabla_de_tokens(ui, &tokens));
-        let textos = cuadro(&ctx, vec![], |ui| dibujar_tabla_de_tokens(ui, &tokens));
+        cuadro(&ctx, vec![], dibujar_tabla_de_tokens);
+        let textos = cuadro(&ctx, vec![], dibujar_tabla_de_tokens);
         // Se revisa hasta la última fila.
         assert!(textos.iter().any(|(t, _)| t == SIGNIFICADO_PRIORIDAD));
-        assert!(
-            textos
-                .iter()
-                .any(|(t, _)| t == "Edificio, p1, p2, k1, k2, c1, desp")
-        );
         assert!(textos.iter().any(|(t, _)| t == "ERROR_LEX"));
-        assert!(textos.iter().any(|(t, _)| t == "Lexemas en tu código"));
+        assert!(textos.iter().any(|(t, _)| t == "Acción"));
+        assert!(!textos.iter().any(|(t, _)| t == "Ejemplos"));
         for (texto, fin) in textos {
             assert!(fin < 820.0, "'{texto}' termina en {fin}");
         }

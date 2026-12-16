@@ -94,6 +94,13 @@ fn reservada_mal_escrita(palabra: &str) -> Option<&'static str> {
     })
 }
 
+/// El token de la reservada que se quiso escribir con `palabra` (`resort` →
+/// `PR_RESORTE`), o `None` si no es una reservada mal escrita. Lo usa la fase
+/// sintáctica para seguir analizando después de un error 108.
+pub fn reservada_probable(palabra: &str) -> Option<TokenKind> {
+    reservada_mal_escrita(palabra).and_then(keyword)
+}
+
 /// ¿`palabra` es la reservada con letras borradas? Debe empezar con la misma
 /// letra y conservar más de la mitad (`re` no cuenta: son muy pocas letras
 /// para saber qué se quiso escribir).
@@ -227,7 +234,7 @@ impl Lexer {
     }
 
     /// Igual que `tokenize`, pero entrega a la vez los tokens y los errores.
-    /// Lo usan la tabla de tokens y la interfaz gráfica, que muestran ambos.
+    /// Lo usan la línea de comandos y la interfaz gráfica, que muestran ambos.
     /// `(A, B)` es una tupla: dos valores devueltos juntos.
     ///
     /// Manejo de errores: por cada lexema inválido se emite un token

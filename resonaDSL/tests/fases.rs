@@ -6,7 +6,7 @@ use resona::diccionario::{CodigoError, DICCIONARIO};
 use resona::lexer::Lexer;
 use resona::parser::Parser;
 use resona::token::TokenKind::{self, *};
-use resona::token::{keyword, tabla_de_tokens};
+use resona::token::{Clase, keyword, tabla_de_tokens};
 
 // ---------- ayudantes ----------
 
@@ -385,7 +385,7 @@ masa p @ 1;"#;
     let errs = Lexer::new(src).tokenize().unwrap_err();
     assert_eq!(errores(src), vec![(1, 12), (2, 8)]);
     assert!(errs[0].msg.contains("comilla"), "{}", errs[0].msg);
-    // Los demás lexemas inválidos siguen en la tabla de tokens.
+    // Los demás lexemas inválidos siguen en la lista de tokens.
     let (tokens, reportados) = con_errores(src);
     assert!(tokens.iter().filter(|(k, _)| *k == ErrorLex).count() > reportados);
     // Si a un comentario le falta una `/`, cada acento sería otro error.
@@ -481,85 +481,21 @@ fn accion_de_cada_token_lo_devuelve_con_su_lexema() {
 
 // ---------- tabla de tokens ----------
 
-/// Filas de la tabla de tokens que tienen lexemas: (prioridad, token, lexemas).
-fn tabla_tokens(src: &str) -> Vec<(usize, &'static str, String)> {
-    let (tokens, _) = Lexer::new(src).analizar();
-    tabla_de_tokens(&tokens)
-        .into_iter()
-        .filter(|f| !f.lexemas.is_empty())
-        .map(|f| (f.prioridad, f.nombre(), f.texto_lexemas()))
-        .collect()
-}
-
-/// Cada lexema sale una sola vez, en la fila de su clase.
+/// La tabla es fija: tiene todas las clases, en orden de prioridad, y no
+/// recibe el programa (es la misma antes y después de compilar).
 #[test]
-fn tabla_tokens_del_edificio() {
-    let esperado = [
-        (1, "PR_SISTEMA", "sistema"),
-        (1, "PR_MASA", "masa"),
-        (1, "PR_RESORTE", "resorte"),
-        (1, "PR_AMORTIGUADOR", "amortiguador"),
-        (1, "PR_ENTRE", "entre"),
-        (1, "PR_Y", "y"),
-        (1, "PR_SUELO", "suelo"),
-        (1, "PR_SI", "si"),
-        (1, "PR_ALERTA", "alerta"),
-        (1, "PR_SIMULAR", "simular"),
-        (1, "PR_PASO", "paso"),
-        (2, "UNIDAD", "kg, N, m, s"),
-        (3, "ID", "Edificio, p1, p2, k1, k2, c1, desp"),
-        (4, "REAL", "2.5e5, 1.8e5, 0.05, 0.01"),
-        (4, "ENTERO", "500, 400, 900, 10"),
-        (4, "CADENA", "\"limite\""),
-        (5, "OP_REL", ">"),
-        (5, "OP_ASIG", "="),
-        (5, "OP_ARIT", "/, *"),
-        (5, "LLAVE_A", "{"),
-        (5, "LLAVE_C", "}"),
-        (5, "PAR_A", "("),
-        (5, "PAR_C", ")"),
-        (5, "PUNTOCOMA", ";"),
-        (5, "PUNTO", "."),
-        (7, "EOF", "fin del archivo"),
-    ];
-    let tabla = tabla_tokens(include_str!("../ejemplos/ok_edificio.res"));
-    let tabla: Vec<(usize, &str, &str)> = tabla.iter().map(|f| (f.0, f.1, f.2.as_str())).collect();
-    assert_eq!(tabla, esperado);
-}
-
-/// El `\r` que arrastra una cadena sin cerrar en Windows no sale en la tabla.
-#[test]
-fn tabla_tokens_sin_retorno_de_carro() {
-    assert_eq!(
-        tabla_tokens("\"x\r\n"),
-        [
-            (7, "EOF", String::from("fin del archivo")),
-            (8, "ERROR_LEX", String::from("\"x"))
-        ]
-    );
-}
-
-/// Las clases que el programa no usa también tienen fila, sin lexemas, y los
-/// lexemas inválidos salen en la última.
-#[test]
-fn tabla_tokens_completa_y_con_errores() {
-    let filas = tabla_de_tokens(&[]);
-    assert_eq!(filas.len(), 29);
-    assert!(filas.iter().all(|f| f.lexemas.is_empty()));
-    assert_eq!(
-        tabla_tokens("5 @ # @"),
-        [
-            (4, "ENTERO", String::from("5")),
-            (7, "EOF", String::from("fin del archivo")),
-            (8, "ERROR_LEX", String::from("@, #"))
-        ]
-    );
+fn tabla_tokens_estatica_y_completa() {
+    let filas = tabla_de_tokens();
+    assert_eq!(filas.len(), 30);
+    assert_eq!(filas[0].nombre(), "PR_SISTEMA");
+    assert_eq!(filas[filas.len() - 1].nombre(), "ERROR_LEX");
+    assert!(filas.windows(2).all(|par| par[0].prioridad <= par[1].prioridad));
 }
 
 /// Las clases que nunca coinciden entre sí comparten prioridad.
 #[test]
 fn tabla_tokens_niveles_de_prioridad() {
-    let filas = tabla_de_tokens(&[]);
+    let filas = tabla_de_tokens();
     let nivel = |n: usize| -> Vec<&str> {
         filas
             .iter()
@@ -587,27 +523,32 @@ fn tabla_tokens_niveles_de_prioridad() {
             "PUNTO"
         ]
     );
-    assert_eq!(nivel(6), ["ESPACIO"]);
+    assert_eq!(nivel(6), ["ESPACIO", "COMENTARIO"]);
     assert_eq!(nivel(7), ["EOF"]);
     assert_eq!(nivel(8), ["ERROR_LEX"]);
 }
 
-/// ESPACIO es informativa: se descarta y nunca tiene lexemas.
+/// ESPACIO y COMENTARIO son informativas: se descartan sin generar token.
 #[test]
-fn tabla_tokens_espacio_no_genera_token() {
-    let (tokens, _) = Lexer::new("sistema \t\n S").analizar();
-    let filas = tabla_de_tokens(&tokens);
-    let espacio = filas.iter().find(|f| f.nombre() == "ESPACIO").unwrap();
-    assert!(espacio.kind.is_none() && espacio.lexemas.is_empty());
+fn tabla_tokens_descartados() {
+    let filas = tabla_de_tokens();
+    let fila = |nombre: &str| filas.iter().find(|f| f.nombre() == nombre).unwrap();
+    let espacio = fila("ESPACIO");
+    assert_eq!(espacio.clase, Clase::Espacio);
     assert_eq!(espacio.accion(), "descartar (ignorar)");
-    assert_eq!(espacio.texto_lexemas(), "— (no genera token)");
+    let comentario = fila("COMENTARIO");
+    assert_eq!(comentario.clase, Clase::Comentario);
+    assert_eq!(comentario.patron(), "//[^\\n]*");
+    assert_eq!(comentario.accion(), "descartar (ignorar)");
+    // Un comentario se descarta completo: solo queda el EOF.
+    assert_eq!(kinds("// Edificio de dos pisos"), []);
 }
 
 /// El patrón de cada reservada es ella misma, y todas las unidades del
 /// patrón de UNIDAD lo son de verdad.
 #[test]
 fn tabla_tokens_patrones_coinciden_con_el_lexer() {
-    for fila in tabla_de_tokens(&[]) {
+    for fila in tabla_de_tokens() {
         let nombre = fila.nombre();
         if nombre.starts_with("PR_") || nombre == "UNIDAD" {
             for palabra in fila.patron().split('|') {
@@ -1434,4 +1375,192 @@ fn diccionario_coincide_con_errores_md() {
             "falta el código {n} en errores.md"
         );
     }
+}
+
+// ---------- errores léxicos y sintácticos juntos ----------
+
+/// Todos los errores de `src` (léxicos y sintácticos), como los muestran la
+/// línea de comandos y la interfaz: (línea, columna, código), en orden.
+fn todos_los_errores(src: &str) -> Vec<(u32, u32, u16)> {
+    let (tokens, mut errores) = Lexer::new(src).analizar();
+    if let Err(sintacticos) = Parser::con_errores_lexicos(tokens, &errores).parse() {
+        errores.extend(sintacticos);
+    }
+    errores.sort_by_key(|e| (e.pos.line, e.pos.col));
+    errores
+        .iter()
+        .map(|e| (e.pos.line, e.pos.col, e.codigo.entrada().codigo))
+        .collect()
+}
+
+/// Un programa con una línea en medio, para probar errores en ella.
+fn con_linea(linea: &str) -> String {
+    format!("sistema S {{\n  masa p1 = 500 kg;\n  {linea}\n  masa p2 = 400 kg;\n}}\n")
+}
+
+/// Con reservadas mal escritas, el `;` que falta más abajo también se reporta.
+#[test]
+fn errores_lexicos_no_esconden_los_sintacticos() {
+    let src = "// Edificio de dos pisos
+sistema Edificio {
+  masa p1 = 500 kg;
+  masa p2 = 400 kg;
+  resort k1 entre suelo y p1 = 2.5e5 N/m;
+  resorte k2 entre p1 y p2 = 1.8e5 N/m;
+  amortigudor c1 entre suelo y p1 = 900 N*s/m;
+  si (p1.desp > 0.05 m) { alerta \"limite\"; }
+  simular 10 s paso 0.01 
+}";
+    assert_eq!(
+        todos_los_errores(src),
+        [(5, 3, 108), (7, 3, 108), (9, 21, 201), (9, 25, 205)]
+    );
+}
+
+/// Un ERROR_LEX que se repara (reservada, `&`, número, escape) deja revisar
+/// el resto de su sentencia: sus errores sintácticos reales sí salen.
+#[test]
+fn error_lexico_reparado_deja_revisar_la_sentencia() {
+    assert_eq!(
+        todos_los_errores(&con_linea("resort k1 entre suelo p1 = 3 N/m;")),
+        [(3, 3, 108), (3, 25, 201)]
+    );
+    assert_eq!(
+        todos_los_errores(&con_linea(
+            "masa p3 = 1 kg\n  resort k1 entre suelo y p1 = 3 N/m;"
+        )),
+        [(3, 17, 205), (4, 3, 108)]
+    );
+}
+
+/// Un error léxico no provoca errores sintácticos en cascada: solo se
+/// reporta el léxico.
+#[test]
+fn error_lexico_sin_cascada_sintactica() {
+    let casos = [
+        ("masa año = 1 kg;", (3, 9, 101)),
+        ("masa p @ 1;", (3, 10, 101)),
+        (
+            "si (p1.desp > 1 m & p1.desp < 2 m) { alerta \"a\"; }",
+            (3, 21, 102),
+        ),
+        ("masa p = 99999999999999999999 kg;", (3, 12, 106)),
+        ("si (p1.desp > 1 m) { alerta \"a\\qb\"; }", (3, 33, 105)),
+        ("masa mas = 1 kg;", (3, 8, 108)),
+        ("Masa p3 = 2 kg;", (3, 3, 108)),
+        // La cadena sin cerrar se come la `}` del `si`.
+        ("si (p1.desp > 1 m) { alerta \"hola; }", (3, 31, 104)),
+        (
+            "si (p1.desp > 1 m) { alerta hora: 10:30 a\\\\b\"; }",
+            (3, 35, 101),
+        ),
+        ("alerta \"hola\n  mundo\";", (3, 10, 104)),
+        // ... aunque la sentencia siguiente esté bien: la `}` que falta no se
+        // reporta, porque su bloque se abrió en la línea de la cadena.
+        (
+            "si (p1.desp > 1 m) { alerta \"hola; }\n  alerta \"b\";",
+            (3, 31, 104),
+        ),
+    ];
+    for (linea, esperado) in casos {
+        assert_eq!(todos_los_errores(&con_linea(linea)), [esperado], "{linea}");
+    }
+}
+
+/// Los ejemplos de error dan los mismos errores que antes: el léxico solo
+/// léxicos y el sintáctico solo sintácticos.
+#[test]
+fn ejemplos_de_error_sin_errores_de_la_otra_fase() {
+    let lexico = todos_los_errores(include_str!("../ejemplos/error_lexico.res"));
+    assert!(lexico.iter().all(|e| e.2 < 200), "{lexico:?}");
+    assert_eq!(lexico.len(), 10);
+    let sintactico = todos_los_errores(include_str!("../ejemplos/error_sintactico.res"));
+    assert!(sintactico.iter().all(|e| e.2 >= 200), "{sintactico:?}");
+}
+
+// ---------- simular: tiempos con unidad obligatoria ----------
+
+/// La duración y el paso llevan siempre su unidad de tiempo (`s` o `ms`).
+#[test]
+fn simular_exige_unidad_de_tiempo() {
+    let con = |linea: &str| format!("sistema S {{\n  {linea}\n}}");
+    // Válidos.
+    assert_eq!(errores_sint(&con("simular 10 s paso 0.01 s;")), []);
+    assert_eq!(errores_sint(&con("simular 2.5e1 s paso 1 ms;")), []);
+    // Sin unidad en el paso: el error apunta al número al que le falta.
+    assert_eq!(errores_sint(&con("simular 10 s paso 0.01 ;")), [(2, 21)]);
+    assert_eq!(errores_sint(&con("simular 10 s paso 0.01;")), [(2, 21)]);
+    // Sin unidad en la duración, o con una que no es de tiempo (apunta a ella).
+    assert_eq!(errores_sint(&con("simular 10 paso 0.01 s;")), [(2, 11)]);
+    assert_eq!(errores_sint(&con("simular 10 kg paso 0.01 s;")), [(2, 14)]);
+    assert_eq!(errores_sint(&con("simular 10 N*s paso 0.01 s;")), [(2, 14)]);
+    // Los dos tiempos sin unidad: dos errores.
+    assert_eq!(errores_sint(&con("simular 10 paso 0.01;")), [(2, 11), (2, 19)]);
+    // Sin unidad y sin `;` al final: salen los dos errores.
+    assert_eq!(
+        errores_sint("sistema S {\n  simular 10 s paso 0.01\n}"),
+        [(2, 21), (2, 25)]
+    );
+    // Sin número.
+    assert_eq!(errores_sint(&con("simular paso 0.01 s;")), [(2, 11)]);
+}
+
+/// El mensaje dice qué faltó y es del código 201.
+#[test]
+fn simular_sin_unidad_mensaje() {
+    let src = "sistema S {\n  simular 10 s paso 0.01 ;\n}";
+    let tokens = Lexer::new(src).tokenize().unwrap();
+    let errs = Parser::new(tokens).parse().unwrap_err();
+    assert_eq!(errs.len(), 1);
+    assert_eq!(errs[0].codigo, CodigoError::SeEsperaba);
+    assert_eq!(
+        errs[0].msg,
+        "se esperaba la unidad de tiempo ('s' o 'ms') después de '0.01', pero se encontró ';'"
+    );
+}
+
+// ---------- si: paréntesis de la condición ----------
+
+/// Si a la condición le faltan los dos paréntesis, se reportan los dos; si
+/// falta solo uno, solo ese.
+#[test]
+fn si_reporta_cada_parentesis_que_falta() {
+    let con = |linea: &str| format!("sistema S {{\n  {linea}\n}}");
+    // Faltan los dos: el `(` en la condición y el `)` en la `{`.
+    assert_eq!(
+        errores_sint(&con("si p1.desp > 0.05 m { alerta \"a\"; }")),
+        [(2, 6), (2, 23)]
+    );
+    // Solo uno.
+    assert_eq!(
+        errores_sint(&con("si p1.desp > 0.05 m) { alerta \"a\"; }")),
+        [(2, 6)]
+    );
+    assert_eq!(
+        errores_sint(&con("si (p1.desp > 0.05 m { alerta \"a\"; }")),
+        [(2, 24)]
+    );
+    // Sin condición: un solo error.
+    assert_eq!(errores_sint(&con("si { alerta \"a\"; }")), [(2, 6)]);
+    // Dentro de otro `si` también.
+    assert_eq!(
+        errores_sint(&con("si (a > 1) { si a > 2 { alerta \"a\"; } }")),
+        [(2, 19), (2, 25)]
+    );
+}
+
+/// El mensaje del `)` que falta dice qué se encontró en su lugar.
+#[test]
+fn si_sin_parentesis_mensajes() {
+    let src = "sistema S {\n  si p1.desp > 0.05 m { alerta \"a\"; }\n}";
+    let tokens = Lexer::new(src).tokenize().unwrap();
+    let errs = Parser::new(tokens).parse().unwrap_err();
+    let mensajes: Vec<&str> = errs.iter().map(|e| e.msg.as_str()).collect();
+    assert_eq!(
+        mensajes,
+        [
+            "se esperaba '(' después de 'si', pero se encontró 'p1'",
+            "se esperaba ')' para cerrar la condición, pero se encontró '{'",
+        ]
+    );
 }

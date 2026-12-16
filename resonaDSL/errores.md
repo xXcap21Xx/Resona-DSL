@@ -31,8 +31,8 @@ Reglas de la fase léxica:
 
 - **No se detiene en el primer error**: reporta todos los errores del archivo, aunque haya varios en la misma
   línea (la línea 5 de `ejemplos/error_lexico.res` tiene dos).
-- Por cada lexema inválido emite un token `ERROR_LEX` con el texto culpable (se ve en la tabla de tokens). Cada
-  error reportado tiene su `ERROR_LEX`; un `ERROR_LEX` que es cascada de otro sale en la tabla, pero sin mensaje.
+- Por cada lexema inválido emite un token `ERROR_LEX` con el texto culpable (queda en la lista de tokens). Cada
+  error reportado tiene su `ERROR_LEX`; un `ERROR_LEX` que es cascada de otro queda en la lista, pero sin mensaje.
 - **Sin errores en cascada** (en `Lexer::quitar_cascadas`). Un error en cascada es uno que solo aparece como
   consecuencia de otro. En el léxico pasa cuando una sola equivocación con comillas, `//` o `&&` desacomoda el resto
   de la línea: si falta la comilla que abre `"hora: 10:30"`, el texto se lee como código y cada `:` da su propio
@@ -57,7 +57,14 @@ Reglas de la fase léxica:
      - **Sin perder errores reales:** a 10 000 líneas se les cambiaron **dos caracteres** separados. El filtro de
        cascadas solo junta dos errores reales en 13 casos (0.13 %), dos equivocaciones pegadas junto a `alerta` que
        de verdad no se pueden distinguir de una sola.
-- Si hubo algún error, la fase sintáctica no se ejecuta.
+- **La fase sintáctica corre aunque haya errores léxicos**, para reportar todos los errores de una vez (por ejemplo,
+  una reservada mal escrita y un `;` que falta más abajo). Antes de analizar, cada `ERROR_LEX` se cambia por el token
+  que casi seguro se quiso escribir (ver `Parser::con_errores_lexicos`): una reservada mal escrita por la reservada
+  (`resort` → `resorte`), `&`/`|` sueltos por `&&`/`||`, un número fuera de rango por un número y una cadena con un
+  escape inválido por una cadena. Los demás `ERROR_LEX` (carácter no reconocido, cadena sin cerrar, pedazos en
+  cascada) se quitan, y los errores sintácticos de esa línea no se reportan: serían consecuencia del léxico. Tampoco
+  se reporta un error sintáctico justo en un token reparado (`masa mas = 1 kg;`: `mas` → `masa`, y faltaría el
+  nombre). Todos los errores se muestran juntos, en orden de línea y columna.
 - El programa termina con código de salida `1` cuando hay errores de compilación.
 
 ## Errores léxicos
@@ -193,7 +200,7 @@ cosas.
 
 | Código | Mensaje | Causa | Ejemplo | Posición que se reporta |
 |---|---|---|---|---|
-| 201 | `se esperaba X, pero se encontró Y` | Falta un token que la regla exige en ese lugar | `masa p2 400 kg;` (falta `=`) | El token encontrado |
+| 201 | `se esperaba X, pero se encontró Y` | Falta un token que la regla exige en ese lugar. También un tiempo de `simular` sin su unidad `s` o `ms`, o con otra unidad | `masa p2 400 kg;` (falta `=`), `simular 10 s paso 0.01;` (falta la unidad) | El token encontrado; si a un tiempo le falta la unidad, el número |
 | 202 | `el programa debe empezar con 'sistema', pero se encontró Y` | El archivo no empieza con `sistema` (o está vacío) | `masa p1 = 1 kg;` | El primer token |
 | 203 | `se esperaba un elemento del sistema ('masa', 'resorte', 'amortiguador', 'si' o 'simular'), pero se encontró Y` | Una sentencia del sistema empieza con un token que no inicia ningún elemento | `= 3;` | El token encontrado |
 | 204 | `'alerta' solo puede ir dentro de un bloque 'si'` | `alerta` directo en el sistema | `alerta "x";` | `alerta` |
